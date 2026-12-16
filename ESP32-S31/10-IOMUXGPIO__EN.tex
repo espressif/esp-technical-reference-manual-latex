@@ -1,0 +1,1215 @@
+\newif\ifglobal
+
+%%%%%%%%%%%%%%%%%%%%%%%
+%%% Compile to view %%%
+%%%%%%%%%%%%%%%%%%%%%%%
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%%% Readme:                                     %%%
+%%% https://www.overleaf.com/read/bwdjvfjksvjy/ %%%
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+% >>> M?: marks a module setting number or important notice
+
+% >>> M4: Set {./relative-path} to external files for this module <<<
+\def \modulefiles {./10-IOMUXGPIO}
+% To add an external file, use:
+% (Replace '---' with actual filename)
+% '\input{\modulefiles/tables/---.tex}' for tables
+% '\includegraphics{\modulefiles/figures/---}' for figures
+% '\subfile{\modulefiles/---}' for register files
+
+% >>> M1: This module is in global project? <<<
+% 'YES' - uncomment; 'NO' - comment out
+\globaltrue
+
+\ifglobal
+    \documentclass[main\_\_EN.tex]{subfiles}
+
+\else
+    \documentclass[openany, 10pt]{book}
+
+    % >>> M2: In ./00-shared/preamble-trm-module, also find
+    %         settings for visibility of todo notes, watermark <<<
+    \usepackage{preamble-trm-module}
+
+    % >>> M3: Temporary labels in English,
+    %         you can add your own labels there <<<
+    \myexternaldocument{./00-shared/temp-labels-en}
+
+\fi %\ifglobal
+
+
+\setcounter{secnumdepth}{4}
+
+
+% >>> M5: If this module needs any updates in
+% './00-shared/preamble-trm-module.sty'
+% (include additional package, etc.), contact your module PM
+% or create the file './00-shared/changelog.tex' make the
+% necessary updates yourself and document them in this file <<<
+
+% Make text left-aligned and allow latex to break pages naturally, comment out for full justification
+\raggedright
+\raggedbottom
+
+
+\begin{document}
+
+
+% Sets language into which pre-defined bits of text are translated
+\selectlanguage{english}
+\setenglishformatting
+
+% Do not delete this block
+\ifglobal
+% Add the following front matter if
+% this module is outside of global project
+\else
+    \InputIfFileExists{readme}{}{}
+    \clearpage
+    \listoftodos
+    \listofdonetodos
+    \tableofcontents
+    %\listoftables
+    %\listoffigures
+\fi
+
+
+%%%%%%%%%%%%%%%%%%%%%%%%%
+%%% TRM Module Begins %%%
+%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\hypertarget{iomuxgpio}{}
+\chapter{GPIO Matrix and IO MUX (GPIO, IO MUX)}
+\label{mod:iomuxgpio}
+
+\section{Overview}
+\chipname{} controls its GPIO pins through GPIO matrix and IO MUX:
+\begin{itemize}
+    \item \textbf{GPIO matrix}: a hardware structure that allows dynamic remapping and switching between the GPIO pins and the peripheral input/output signals of the chip, providing greater flexibility.
+    \item \textbf{IO MUX} (Input/Output Multiplexing): a technology that allows the same pin to perform different functions at different times, so that pin functions can be switched dynamically through configuration.
+\end{itemize}
+
+\chipname{} provides two groups of GPIO matrix and IO MUX:
+\begin{itemize}
+    \item HP GPIO matrix and HP IO MUX
+    \item LP GPIO matrix and LP IO MUX
+\end{itemize}
+
+\chipname{} has 60 GPIO pins bonded out of the chip, numbered GPIO0$\sim$GPIO28, GPIO30$\sim$GPIO40, and GPIO42$\sim$GPIO61. GPIO29, GPIO41, and GPIO62 are reserved pins and are not bonded out of the chip. The 60 bonded GPIO pins can be further classified as follows:
+\begin{itemize}
+    \item 8 LP GPIO pins (GPIO0$\sim$GPIO7), which can be used by either HP or LP peripherals.
+    \item 46 HP-only GPIO pins (GPIO8$\sim$GPIO25, GPIO33$\sim$GPIO40, and GPIO42$\sim$GPIO61), which can only be used by HP peripherals. Together with the 8 LP GPIO pins mentioned above, a total of 54 GPIOs are available to HP peripherals. Note that GPIO13$\sim$GPIO25 are also GMAC/SDIO dedicated GPIOs. See Section \ref{sec:iomuxgpio-cnnt-pad-ctrl}.
+    \item 6 GPIO pins dedicated to external flash (GPIO26$\sim$GPIO28, GPIO30$\sim$GPIO32). \textbf{These dedicated pins are not recommended for other purposes, and therefore are not described in subsequent sections}. For more information about these dedicated pins, please refer to \textit{\href{https://www.espressif.com/sites/default/files/documentation/esp32-s31_datasheet_en.pdf}{\chipname{} Datasheet}} > Section \textit{Pin Mapping Between Chip and Flash}.
+\end{itemize}
+
+Each pin can be used as a general-purpose I/O, or be connected to an internal peripheral signal. Together these modules provide the GPIO control of the chip.
+\begin{itemize}
+    \item Through HP GPIO matrix and HP IO MUX, the input signals of HP peripheral modules can be sourced from \textbf{any available GPIO pin}, and the output signals of HP peripheral modules can be routed to any available GPIO pin.
+    \item Through LP GPIO matrix and LP IO MUX, the input signals of LP peripheral modules can be sourced from any available LP GPIO pin, and the output signals of LP peripheral modules can be routed to any available LP GPIO pin.
+\end{itemize}
+
+\textbf{Unless otherwise specified, GPIO matrix in this chapter refers to both HP GPIO matrix and LP GPIO matrix, and IO MUX refers to both HP IO MUX and LP IO MUX.}
+
+\section{Features}
+\subsection{HP GPIO Matrix and HP IO MUX}
+\textbf{HP GPIO matrix has the following features:}
+\begin{itemize}
+\item A full-switching matrix between HP peripheral input/output signals and the GPIO pins
+\item 211 HP peripheral input signals, each of which can be sourced from the input of any available GPIO pin
+\item Output signal of each available GPIO pin can be sourced from any of the 210 HP peripheral output signals
+\item HP peripheral input signals synchronized to the HP IO MUX operating clock by the GPIO SYNC hardware
+\item GPIO Filter hardware for input signal filtering
+\item Glitch Filter hardware for second-time filtering on input signals
+\item Sigma delta modulated (SDM) output
+\item GPIO simple input and output
+\item HP GPIO wakeup
+\item GMAC/SDIO dedicated GPIO wakeup
+\end{itemize}
+
+\textbf{HP IO MUX has the following features:}
+\begin{itemize}
+\item Control of 54 GPIOs (GPIO0$\sim$GPIO25, GPIO33$\sim$GPIO40, GPIO42$\sim$GPIO61) for HP peripherals
+\item A configuration register \hyperref[regdesc:IOMUXGPIONREG]{IO\_MUX\_GPIO\regindex{n}\_REG} provided for each GPIO pin, to control the pin's input/output, pull-up/pull-down, drive strength, function selection, and so on
+\item Better high-frequency digital performance achieved by routing high-frequency signals such as SPI directly from HP IO MUX to peripherals
+\end{itemize}
+
+\subsection{LP GPIO Matrix and LP IO MUX}
+
+\textbf{LP GPIO matrix has the following features:}
+\begin{itemize}
+\item A full-switching matrix between LP peripheral input/output signals and the GPIO pins
+\item 9 LP peripheral input signals, each of which can be sourced from the input of any LP GPIO pin
+\item Output of each LP GPIO pin can be sourced from any of the 9 LP peripheral output signals
+\item LP peripheral input signals synchronized to the LP IO MUX operating clock by the GPIO SYNC hardware
+\item GPIO Filter hardware for input signal filtering
+\item GPIO simple input and output
+\item LP GPIO wakeup
+\end{itemize}
+
+\textbf{LP IO MUX has the following features:}
+\begin{itemize}
+    \item Control of 8 LP GPIO pins (GPIO0$\sim$GPIO7) for LP peripherals
+    \item A configuration register \hyperref[regdesc:LPIOMUXGPIONREG]{LP\_IO\_MUX\_GPIO\regindex{n}\_REG} provided for each LP GPIO pin, to control the pin's input/output, pull-up/pull-down, drive strength, function selection, and so on
+    \item A field \hyperref[fielddesc:LPSYSPADMUXSEL]{LP\_SYS\_PAD\_MUX\_SEL} provided to select whether the pin is controlled by HP IO MUX or LP IO MUX
+\end{itemize}
+
+\section{Architectural Overview}
+Figure \ref{fig:iomuxgpio-overview-detail} shows in detail how HP GPIO matrix, HP IO MUX, LP GPIO matrix, and LP IO MUX route signals from pins to peripherals, and from peripherals to pins.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1.0\textwidth]{\modulefiles/figures/10-IOMUXGPIO-structure}
+    \caption{Architecture of HP GPIO Matrix, HP IO MUX, LP GPIO Matrix, and LP IO MUX}
+    \label{fig:iomuxgpio-overview-detail}
+\end{figure}
+
+The following points explain the areas marked numerically in Figure \ref{fig:iomuxgpio-overview-detail}, taking the HP system as an example:
+
+    \hspace{2em} \textcircled{\footnotesize 1} Some input signals can be routed to the peripherals either via HP GPIO matrix or directly via HP IO MUX. These input signals are marked ``yes" in the column ``Direct Input via HP IO MUX" in Table \ref{tab:iomuxgpio-periph-signals-via-hp-gpio-matrix-en}. All the other input signals can only be routed to the peripherals via HP GPIO matrix.\\
+    \hspace{2em} \textcircled{\footnotesize 2} \chipname{} provides 54 HP GPIO pins available to users in total, so there are 54 inputs from GPIO SYNC to HP GPIO matrix.\\
+    \hspace{2em} \textcircled{\footnotesize 3} The pins are controlled by the signals IE, OE, WPU, and WPD.\\
+    \hspace{2em} \textcircled{\footnotesize 4} Some output signals can be routed to the pins either via HP GPIO matrix or directly via HP IO MUX. These output signals are marked ``yes" in the column ``Direct Output via HP IO MUX" in Table \ref{tab:iomuxgpio-periph-signals-via-hp-gpio-matrix-en}. All the other output signals can only be routed to the pins via HP GPIO matrix.\\
+    \hspace{2em} \textcircled{\footnotesize 5} There are 54 outputs from HP GPIO matrix to HP IO MUX, corresponding to GPIO \regindex{X}: 0$\sim$25, 33$\sim$40, 42$\sim$61.\\
+    \hspace{2em} \textcircled{\footnotesize 6} Peripheral inputs that use HP IO MUX only.\\
+    \hspace{2em} \textcircled{\footnotesize 7} Peripheral outputs that use HP IO MUX only.\\
+
+Figure \ref{fig:iomuxgpio-pad-overview} shows the internal structure of a chip pad (PAD), which is the electrical interface between the chip logic and the GPIO pin. This structure is applicable to all GPIO pins of \chipname{} and is controlled by the signals IE, OE, WPU, and WPD. For the configuration of these signals, see register \hyperref[regdesc:IOMUXGPIONREG]{IO\_MUX\_GPIO\regindex{x}\_REG} or register \hyperref[regdesc:LPIOMUXGPIONREG]{LP\_IO\_MUX\_GPIO\regindex{x}\_REG}.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.6\textwidth]{\modulefiles/figures/10-IOMUXGPIO-pad-overview}    \caption{Internal Structure of a Pad}
+    \label{fig:iomuxgpio-pad-overview}
+\end{figure}
+\begin{itemize}
+    \item IE: input enable
+    \item OE: output enable
+    \item WPU: internal weak pull-up resistor
+    \item WPD: internal weak pull-down resistor
+    \item Bonding pad: a terminal point of the chip logic used to make a physical connection from the chip die to the GPIO pin in the chip package
+\end{itemize}
+
+\section{Peripheral Input via GPIO Matrix}
+\label{sec:iomuxgpio-peripheral-input-via-gpio-matrix}
+
+\subsection{Overview}
+
+To receive an external input signal via GPIO matrix, follow the general steps below:
+\begin{itemize}
+    \item Configure GPIO matrix to source the external input signal from an available GPIO pin. For HP, use one of the 54 GPIOs (0$\sim$25, 33$\sim$40, 42$\sim$61), see Table \ref{tab:iomuxgpio-periph-signals-via-hp-gpio-matrix-en}; for LP, use one of the 8 LP GPIOs (GPIO0$\sim$GPIO7), see Table \ref{tab:iomuxgpio-periph-signals-via-lp-gpio-matrix-en}.
+    \item Configure the peripheral input to receive the input signal via GPIO matrix.
+    \item Configure the GPIO pin to be controlled by IO MUX.
+\end{itemize}
+
+LP GPIO pins (GPIO0$\sim$GPIO7) are controlled by HP IO MUX by default. To connect LP peripherals via LP GPIO matrix, first set bit \regindex{[n]} of \hyperref[fielddesc:LPSYSPADMUXSEL]{LP\_SYS\_PAD\_MUX\_SEL} so that LP IO MUX controls the pin. See Section \ref{sec:iomuxgpio-direct-io}.
+For the detailed configuration procedure, see Figure \ref{fig:iomuxgpio-overview-detail} and Section \ref{sec:iomuxgpio-input-programming-procedure}.
+
+As shown in Figure \ref{fig:iomuxgpio-overview-detail}, when GPIO matrix is used to input a signal from a pin, all external input signals are sourced from the GPIO pins and then filtered by the GPIO Filter, as shown in Step \ref{step:iomuxgpio-input-gpio-filter} in Section \ref{sec:iomuxgpio-input-programming-procedure}. Both HP and LP support the GPIO Filter.
+
+The Glitch Filter is only available in HP GPIO matrix. The Glitch Filter hardware can select eight of the signals output by the GPIO Filter for filtering, and the other unselected signals go directly to the GPIO SYNC hardware, as shown in Step \ref{step:iomuxgpio-input-glitch-filter} in Section \ref{sec:iomuxgpio-input-programming-procedure}.
+
+All signals filtered by the GPIO Filter hardware or the Glitch Filter hardware are synchronized by the GPIO SYNC hardware to the IO MUX operating clock, and then enter the GPIO matrix, see Section \ref{sec:iomuxgpio-signal-sync}. External input signals can also be routed directly to the peripherals via IO MUX, but in this case signal filtering and clock synchronization are not available.
+
+\subsection{Signal Synchronization}
+\label{sec:iomuxgpio-signal-sync}
+
+Both HP GPIO matrix and LP GPIO matrix support signal synchronization, and their GPIO SYNC hardware is identical. Figure \ref{fig:iomuxgpio-gpio-input-sync} shows GPIO SYNC. Negative sync samples on the falling edge of the IO MUX operating clock. Positive sync samples on the rising edge.
+
+\begin{figure}[H]
+    \centering
+    \fbox{\includegraphics[width=1.0\textwidth]{\modulefiles/figures/10-IOMUXGPIO-gpio-input-sync}}
+    \caption{GPIO Input Synchronized on Rising Edge or on Falling Edge of the IO MUX Operating Clock}
+    \label{fig:iomuxgpio-gpio-input-sync}
+\end{figure}
+
+The synchronization function is disabled by default by the synchronizer. But when an asynchronous peripheral signal is connected to a pin, the signal should be synchronized by the two-level synchronizer (i.e., the first-level synchronizer and the second-level synchronizer shown in Figure \ref{fig:iomuxgpio-gpio-input-sync}) to lower the probability of causing metastability.
+
+
+\subsection{GPIO Filter}
+\label{sec:iomuxgpio-gpio-filter}
+Both HP and LP support the GPIO Filter function. Each GPIO pin has its own filter. When this function is enabled, an input signal is sampled only if its valid width is greater than two clock cycles. Otherwise, the input signal is filtered out. See Figure \ref{fig:iomuxgpio-gpio-filter}.
+\begin{itemize}
+    \item HP: set \hyperref[fielddesc:IOMUXGPIONFILTEREN]{IO\_MUX\_GPIO\regindex{n}\_FILTER\_EN} to enable. Disabled by default.
+    \item LP: set \hyperref[fielddesc:LPIOMUXGPIONFILTEREN]{LP\_IO\_MUX\_GPIO\regindex{n}\_FILTER\_EN} to enable. Disabled by default.
+\end{itemize}
+\begin{figure}[H]
+    \centering
+    \fbox{\includegraphics[width=0.9\textwidth]{\modulefiles/figures/10-IOMUXGPIO-gpio-filter}}
+    \caption{GPIO Filter Timing of GPIO Input Signals}
+    \label{fig:iomuxgpio-gpio-filter}
+\end{figure}
+
+\subsection{Glitch Filter}
+\label{sec:iomuxgpio-glitch-filter}
+
+The Glitch Filter function is only available in HP GPIO matrix. It provides a second filtering stage after the GPIO Filter and is intended for slow-speed signals. When the Glitch Filter is enabled for a GPIO pin, the GPIO Filter must also be enabled for the same pin. Otherwise, asynchronous input signals may cause the Glitch Filter to fail.
+
+The Glitch Filter hardware supports eight channels. Each channel can select one of the 54 signals (0$\sim$25, 33$\sim$40, 42$\sim$61) output by the GPIO Filter. Unselected signals bypass the Glitch Filter and go directly to the GPIO SYNC hardware.
+
+Each channel uses a sliding observation window controlled by \hyperref[fielddesc:GPIOEXTFILTERCH0WINDOWWIDTH]{GPIO\_EXT\_FILTER\_CH\regindex{i}\_WINDOW\_WIDTH} and \hyperref[fielddesc:GPIOEXTFILTERCH0WINDOWTHRES]{GPIO\_EXT\_FILTER\_CH\regindex{i}\_WINDOW\_THRES}:
+\begin{itemize}
+    \item Within a window of \textbf{WINDOW\_WIDTH} + 1 clock cycles, if \textbf{WINDOW\_THRES} + 1 samples differ from the current filter output, the Glitch Filter inverts its output.
+    \item If \textbf{WINDOW\_WIDTH} and \textbf{WINDOW\_THRES} are set to the same value \textbf{N}, only pulses wider than \textbf{N} + 1 clock cycles are passed; narrower pulses are filtered out.
+\end{itemize}
+
+For the configuration steps and a timing example, see Step \ref{step:iomuxgpio-input-glitch-filter} in Section \ref{sec:iomuxgpio-input-programming-procedure-hp} and Figure \ref{fig:iomuxgpio-glitch-filter}.
+
+\subsection{Simple GPIO Input}
+\label{sec:iomuxgpio-simple-gpio-input}
+Both HP GPIO matrix and LP GPIO matrix support the Simple GPIO Input function. In simple GPIO input mode, the value of any GPIO pin can be read at any time, without the need to route the GPIO pin input to a peripheral signal.
+
+To configure HP GPIO matrix for simple GPIO input, follow the steps below:
+\begin{itemize}
+    \item Set \hyperref[fielddesc:IOMUXGPIONFUNIE] {IO\_MUX\_GPIO\regindex{x}\_FUN\_IE} to enable pin input.
+    \item Read \hyperref[regdesc:GPIOINREG]{GPIO\_IN\_REG[\regindex{x}]} to get simple GPIO input.
+\end{itemize}
+
+To configure LP GPIO matrix for simple GPIO input, follow the steps below:
+\begin{itemize}
+    \item Set \hyperref[fielddesc:LPIOMUXGPIONFUNIE] {LP\_IO\_MUX\_GPIO\regindex{x}\_FUN\_IE} to enable pin input.
+    \item Read \hyperref[regdesc:LPGPIOINREG]{LP\_GPIO\_IN\_REG[\regindex{x}]} to get simple GPIO input.
+\end{itemize}
+
+
+\subsection{GPIO Wakeup}
+\label{sec:iomuxgpio-gpio-wakeup}
+\subsubsection{HP GPIO Wakeup}
+    When the HP system is in Light-sleep mode, the HP GPIO wakeup feature can be used to wake up the system from Light-sleep mode. HP GPIO wakeup is not available when the HP system is powered down. HP GPIO wakeup can be enabled by configuring \hyperref[fielddesc:GPIOPINNWAKEUPENABLE] {GPIO\_PIN\regindex{x}\_WAKEUP\_ENABLE} (\regindex{x}: 0$\sim$25, 33$\sim$40, 42$\sim$61).
+
+    HP GPIO wakeup can trigger on a high level or a low level, set by \hyperref[fielddesc:GPIOPINNINTTYPE] {GPIO\_PIN\regindex{x}\_INT\_TYPE}.
+
+\begin{ThreePartTable}
+
+\begin{TableNotes}
+    \item[1] \regindex{x} = 0$\sim$25, 33$\sim$40, 42$\sim$61.
+    \item[2] If the field is configured to any other value, the HP GPIO wakeup feature is not available.
+\end{TableNotes}
+
+\begin{longtable}{ | p{5cm} | p{5cm} | p{5cm} | }
+\caption{HP GPIO Wakeup Signal Trigger and Clear Conditions}
+    \label{tab:iomuxgpio-hp-gpio-wakeup-signal-trigger-and-clear-conditions}\\\hline
+\hline\rowcolor{lightgray}
+\textbf{\hyperref[fielddesc:GPIOPINNINTTYPE] {GPIO\_PIN\regindex{x}\_INT\_TYPE}}\tnote{1}\tnote{,2} & \textbf{Wakeup is generated when} &  \textbf{Wakeup is cleared when} \\ \hline
+    \endfirsthead
+
+    \insertTableNotes
+    \endlastfoot
+
+5 & GPIO input is high-level & GPIO input is low-level \\\hline
+4 & GPIO input is low-level & GPIO input is high-level \\\hline
+\end{longtable}
+\end{ThreePartTable}
+\subsubsection{LP GPIO Wakeup}
+\label{sec:iomuxgpio-lp-gpio-wakeup}
+    The LP GPIO wakeup feature can be used to wake up the system from Deep-sleep mode. LP GPIO wakeup is not available when the LP peripherals are powered down. GPIO0$\sim$GPIO7 can be used to generate LP GPIO wakeup by configuring \hyperref[fielddesc:LPGPIOPINNWAKEUPENABLE]{LP\_GPIO\_PIN\regindex{x}\_WAKEUP\_ENABLE} (\regindex{x} = 0$\sim$7).
+
+    LP GPIO wakeup supports posedge-sensitive, negedge-sensitive, both-edge-sensitive, high-level-sensitive, and low-level-sensitive triggers, depending on the register configuration, as shown in the table below.
+
+\begin{ThreePartTable}
+
+\begin{TableNotes}
+    \item[1] \regindex{x} = 0$\sim$7.
+    \item[2] If the field is configured to any other value, the LP GPIO wakeup feature is not available.
+\end{TableNotes}
+
+\begin{longtable}{ | L{4.5cm} | p{5.2cm} | p{6.5cm} | }
+\caption{LP GPIO Wakeup Signal Trigger and Clear Conditions}
+    \label{tab:iomuxgpio-lp-gpio-wakeup-signal-trigger-and-clear-conditions}\\\hline
+\hline\rowcolor{lightgray}
+\textbf{\textbf{\hyperref[fielddesc:LPGPIOPINNINTTYPE]{LP\_GPIO\_PIN\regindex{x}\_INT\_TYPE}}}\tnote{1}\tnote{,2} & \textbf{Wakeup is generated when} &  \textbf{Wakeup is cleared when} \\ \hline
+    \endfirsthead
+
+    \insertTableNotes
+    \endlastfoot
+
+1 & GPIO input toggles from low-level to high-level & \hyperref[fielddesc:LPGPIOPINNEDGEWAKEUPCLR]{LP\_GPIO\_PIN\regindex{x}\_EDGE\_WAKEUP\_CLR} is set \\\hline
+2 & GPIO input toggles from high-level to low-level & \hyperref[fielddesc:LPGPIOPINNEDGEWAKEUPCLR]{LP\_GPIO\_PIN\regindex{x}\_EDGE\_WAKEUP\_CLR} is set \\\hline
+3 & GPIO input toggles from high-level to low-level, or from low-level to high-level & \hyperref[fielddesc:LPGPIOPINNEDGEWAKEUPCLR]{LP\_GPIO\_PIN\regindex{x}\_EDGE\_WAKEUP\_CLR} is set \\\hline
+4 & GPIO input is low-level & GPIO input is high-level \\\hline
+5 & GPIO input is high-level & GPIO input is low-level \\\hline
+\end{longtable}
+\end{ThreePartTable}
+
+\subsubsection{CNNT Dedicated GPIO Wakeup (PMU EXT-IO Wakeup)}
+\label{sec:iomuxgpio-cnnt-ext-io-wakeup}
+In addition to being used as regular GPIOs with HP GPIO wakeup, the GMAC dedicated GPIOs (GPIO13$\sim$GPIO19) and the SDIO dedicated GPIOs (GPIO20$\sim$GPIO25) of the CNNT (Connectivity) subsystem (see Section \ref{sec:iomuxgpio-cnnt-pad-ctrl}) are also connected to the PMU EXT-IO wakeup path, which can be used to wake up the system from Deep-sleep. This path resides in the LP (always-on) domain, so even if the HP system is powered down during Deep-sleep, these GPIOs can still act as wakeup sources. This wakeup path is parallel to and independent of LP GPIO wakeup. See Section \ref{sec:iomuxgpio-lp-gpio-wakeup}. The related control registers are located in the PMU (power management) module.
+
+PMU EXT-IO wakeup covers 21 GPIOs in total, which are enabled bit by bit through the bitmap register PMU\_EXT\_WAKEUP\_SEL. The mapping between the bits and the pins is shown in the table below:
+
+\begin{longtable}{ | C{2.4cm} | C{3.4cm} | L{6cm} | }
+\caption{PMU EXT-IO Wakeup Bitmap}
+    \label{tab:iomuxgpio-pmu-ext-io-wakeup-bitmap}\\\hline
+\hline\rowcolor{lightgray}
+\textbf{Bit} & \textbf{Corresponding Pin} & \textbf{Description} \\ \hline
+\endfirsthead
+\hline\rowcolor{lightgray}
+\textbf{Bit} & \textbf{Corresponding Pin} & \textbf{Description} \\ \hline
+\endhead
+bit[7:0]   & GPIO0$\sim$GPIO7   & LP GPIO, see also Section \ref{sec:iomuxgpio-lp-gpio-wakeup} \\\hline
+bit[13:8]  & GPIO20$\sim$GPIO25 & SDIO dedicated GPIOs \\\hline
+bit[20:14] & GPIO13$\sim$GPIO19 & GMAC dedicated GPIOs \\\hline
+\end{longtable}
+
+\textbf{Configuration:}\\
+\begin{itemize}
+    \item Set the bit corresponding to the target pin in PMU\_EXT\_WAKEUP\_SEL to enable wakeup
+    \item Select the level-sensitive polarity of this pin through PMU\_EXT\_WAKEUP\_LV
+    \item Optionally set the PMU\_EXT\_WAKEUP\_FILTER bit in PMU\_EXT\_WAKEUP\_CNTL\_REG to enable glitch filtering
+    \item After the chip is woken up, read PMU\_EXT\_WAKEUP\_STATUS to identify the wakeup source
+    \item Set the PMU\_EXT\_WAKEUP\_STATUS\_CLR bit in PMU\_EXT\_WAKEUP\_CNTL\_REG to clear the wakeup status, and then write 0 to release this bit
+\end{itemize}
+
+This wakeup is level-sensitive. Its trigger and clear conditions are shown in the table below:
+
+\begin{ThreePartTable}
+\begin{TableNotes}
+    \item[*] For the GPIO bitmap mapping, see Table \ref{tab:iomuxgpio-pmu-ext-io-wakeup-bitmap}.
+\end{TableNotes}
+\begin{longtable}{ | C{3.8cm} | L{5.4cm} | L{6.4cm} | }
+\caption{PMU EXT-IO Wakeup Signal Trigger and Clear Conditions}
+    \label{tab:iomuxgpio-pmu-ext-io-wakeup-signal-trigger-and-clear-conditions}\\\hline
+\hline\rowcolor{lightgray}
+\textbf{PMU\_EXT\_WAKEUP\_LV[\regindex{i}]} & \textbf{Wakeup is generated when} & \textbf{Wakeup is cleared when} \\ \hline
+\endfirsthead
+\insertTableNotes
+\endlastfoot
+\hline\rowcolor{lightgray}
+\textbf{PMU\_EXT\_WAKEUP\_LV[\textit{i}]\tnote{*}} & \textbf{Wakeup is generated when} & \textbf{Wakeup is cleared when} \\ \hline
+\endhead
+1 & The GPIO input is high-level & PMU\_EXT\_WAKEUP\_STATUS\_CLR is set \\\hline
+0 & The GPIO input is low-level & PMU\_EXT\_WAKEUP\_STATUS\_CLR is set \\\hline
+\end{longtable}
+\end{ThreePartTable}
+
+\subsection{Programming Procedure}
+\label{sec:iomuxgpio-input-programming-procedure}
+\subsubsection{HP GPIO Matrix}
+\label{sec:iomuxgpio-input-programming-procedure-hp}
+To connect an HP peripheral input signal \regindex{Y} to a GPIO pin \regindex{X}, follow the steps below:
+
+\begin{enumerate}
+    \item Configure \hyperref[regdesc:GPIOFUNCAINSELCFGREG]{GPIO\_FUNC\regindex{y}\_IN\_SEL\_CFG\_REG} in HP GPIO matrix:
+    \begin{itemize}
+        \item Set \hyperref[fielddesc:GPIOSIGAINSEL]{GPIO\_SIG\regindex{y}\_IN\_SEL} to receive the external input signal via HP GPIO matrix.
+        \item Set \hyperref[fielddesc:GPIOFUNCAINSEL]{GPIO\_FUNC\regindex{y}\_IN\_SEL} to the desired GPIO pin number, i.e., \regindex{X} here.
+    \end{itemize}
+    \item \label{step:iomuxgpio-input-gpio-filter} Optional: set \hyperref[fielddesc:IOMUXGPIONFILTEREN]{IO\_MUX\_GPIO\regindex{x}\_FILTER\_EN} to enable the input signal filtering function of the GPIO pin. This step is required if the Glitch Filter is enabled for this pin (see Step \ref{step:iomuxgpio-input-glitch-filter}).
+\item \label{step:iomuxgpio-input-glitch-filter} Enable the Glitch Filter feature as follows:
+\begin{itemize}
+    \item Configure \hyperref[fielddesc:GPIOEXTFILTERCH0INPUTIONUM]{GPIO\_EXT\_FILTER\_CH\regindex{i}\_INPUT\_IO\_NUM} to \regindex{x}. Here \regindex{i} is the channel number, ranging from 0 to 7.
+    \item Configure \hyperref[fielddesc:GPIOEXTFILTERCH0WINDOWWIDTH]{GPIO\_EXT\_FILTER\_CH\regindex{i}\_WINDOW\_WIDTH} to \textbf{VALUE1} and \hyperref[fielddesc:GPIOEXTFILTERCH0WINDOWTHRES]{GPIO\_EXT\_FILTER\_CH\regindex{i}\_WINDOW\_THRES} to \textbf{VALUE2}. During \textbf{VALUE1} + 1 cycles, if there are \textbf{VALUE2} + 1 input signals that do not match the current output signal value, the Glitch Filter hardware inverts the output signal. \hyperref[fielddesc:GPIOEXTFILTERCH0WINDOWWIDTH]{GPIO\_EXT\_FILTER\_CH\regindex{i}\_WINDOW\_WIDTH} and \hyperref[fielddesc:GPIOEXTFILTERCH0WINDOWTHRES]{GPIO\_EXT\_FILTER\_CH\regindex{i}\_WINDOW\_THRES} can be configured to the same value \textbf{VALUE3}, then only signals with a width greater than \textbf{VALUE3} + 1 clock cycles will be sampled.
+    \item Set \hyperref[fielddesc:GPIOEXTFILTERCH0EN]{GPIO\_EXT\_FILTER\_CH\regindex{i}\_EN} to enable channel \regindex{i}.
+\end{itemize}
+{\bfseries Note:} When the Glitch Filter is enabled for GPIO\regindex{x}, the GPIO Filter must also be enabled for the same pin by setting \hyperref[fielddesc:IOMUXGPIONFILTEREN]{IO\_MUX\_GPIO\regindex{x}\_FILTER\_EN}. Otherwise, asynchronous input signals may cause the Glitch Filter to fail.
+
+An example is shown in Figure \ref{fig:iomuxgpio-glitch-filter}, where \hyperref[fielddesc:GPIOEXTFILTERCH0WINDOWWIDTH]{GPIO\_EXT\_FILTER\_CH\regindex{i}\_WINDOW\_WIDTH} is configured to 3 and \hyperref[fielddesc:GPIOEXTFILTERCH0WINDOWTHRES]{GPIO\_EXT\_FILTER\_CH\regindex{i}\_WINDOW\_THRES} to 2. The output signal value (signal\_out) keeps as ``0" in the four clock cycles before T1. The input signal value (signal\_in) has been ``1" for three clock cycles, then the output signal is inverted to ``1" after T1.
+\begin{figure}[H]
+    \centering
+    \fbox{\includegraphics[width=0.9\textwidth]{\modulefiles/figures/10-IOMUXGPIO-glitch-filter}}
+    \caption{Glitch Filter Timing Example}
+    \label{fig:iomuxgpio-glitch-filter}
+\end{figure}
+    \item \label{step:iomuxgpio-input-sync} Synchronize GPIO input signals as follows:
+    \begin{itemize}
+        \item Configure \hyperref[fielddesc:GPIOPINNSYNC1BYPASS]{GPIO\_PIN\regindex{x}\_SYNC1\_BYPASS} to enable input signal synchronized on rising edge or on falling edge in the first-level synchronization, as shown in Figure \ref{fig:iomuxgpio-gpio-input-sync}.
+        \item Configure \hyperref[fielddesc:GPIOPINNSYNC2BYPASS]{GPIO\_PIN\regindex{x}\_SYNC2\_BYPASS} to enable input signal synchronized on rising edge or on falling edge in the second-level synchronization, as shown in Figure \ref{fig:iomuxgpio-gpio-input-sync}.
+    \end{itemize}
+    \item Configure the HP IO MUX register to enable the input function of the GPIO pin as follows:
+    \begin{itemize}
+        \item Set \hyperref[fielddesc:IOMUXGPIONFUNIE]{IO\_MUX\_GPIO\regindex{x}\_FUN\_IE} to enable input.
+        \item Set or clear \hyperref[fielddesc:IOMUXGPIONFUNWPU]{IO\_MUX\_GPIO\regindex{x}\_FUN\_WPU} and \hyperref[fielddesc:IOMUXGPIONFUNWPD]{IO\_MUX\_GPIO\regindex{x}\_FUN\_WPD}, to enable or disable the internal pull-up and pull-down resistors.
+    \end{itemize}
+\end{enumerate}
+
+\begin{tiplisting}
+\vspace{-2em}
+\begin{enumerate}
+\item \label{others:iomuxgpio-note-input-1} One input pin can be connected to multiple input signals at the same time.
+\item \label{others:iomuxgpio-note-input-2} The input signal can be inverted by setting \hyperref[fielddesc:GPIOFUNCAININVSEL]{GPIO\_FUNC\regindex{y}\_IN\_INV\_SEL}.
+\item \label{others:iomuxgpio-note-input-3} To feed a constant 1 or 0 into an HP peripheral without a pin, set \hyperref[fielddesc:GPIOFUNCAINSEL]{GPIO\_FUNC\regindex{y}\_IN\_SEL} to 0x80 (always 1) or 0xC0 (always 0).
+\end{enumerate}
+\end{tiplisting}
+
+\textbf{Programming Example}
+
+To connect the UART0 RXD input signal (uart0\_rxd\_pad\_in, signal index 10) to GPIO8, follow the steps below:
+\begin{enumerate}
+\item Set \hyperref[fielddesc:GPIOSIGBINSEL]{GPIO\_SIG10\_IN\_SEL} in \hyperref[regdesc:GPIOFUNCBINSELCFGREG]{GPIO\_FUNC10\_IN\_SEL\_CFG\_REG}, to receive the external input signal via HP GPIO matrix.
+\item Configure \hyperref[fielddesc:GPIOFUNCBINSEL]{GPIO\_FUNC10\_IN\_SEL} in \hyperref[regdesc:GPIOFUNCBINSELCFGREG]{GPIO\_FUNC10\_IN\_SEL\_CFG\_REG} to 8, i.e., select GPIO8.
+\item Set \hyperref[fielddesc:IOMUXGPIONFUNIE]{IO\_MUX\_GPIO8\_FUN\_IE} in \hyperref[regdesc:IOMUXGPIONREG]{IO\_MUX\_GPIO8\_REG} to enable pin input.
+\end{enumerate}
+
+\subsubsection{LP GPIO Matrix}
+\label{sec:iomuxgpio-input-programming-procedure-lp}
+To connect an LP peripheral input signal \regindex{Y} to an LP GPIO pin \regindex{X}, follow the steps below:
+
+\begin{enumerate}
+    \item Configure \hyperref[regdesc:LPGPIOFUNCAINSELCFGREG]{LP\_GPIO\_FUNC\regindex{y}\_IN\_SEL\_CFG\_REG} in LP GPIO matrix:
+    \begin{itemize}
+        \item Set \hyperref[fielddesc:LPGPIOSIGAINSEL]{LP\_GPIO\_SIG\regindex{y}\_IN\_SEL} to receive the external input signal via LP GPIO matrix.
+        \item Set \hyperref[fielddesc:LPGPIOFUNCAINSEL]{LP\_GPIO\_FUNC\regindex{y}\_IN\_SEL} to the desired LP GPIO pin number, i.e., \regindex{X} here.
+    \end{itemize}
+    \item Optional: set \hyperref[fielddesc:LPIOMUXGPIONFILTEREN]{LP\_IO\_MUX\_GPIO\regindex{n}\_FILTER\_EN} to enable the input signal filtering function of the LP GPIO pin.
+    \item Synchronize the LP GPIO input signal. Configure \hyperref[regdesc:LPGPIOPINNREG]{LP\_GPIO\_PIN\regindex{x}\_REG} of LP GPIO pin \regindex{X} as follows:
+    \begin{itemize}
+        \item Configure \hyperref[fielddesc:LPGPIOPINNSYNC1BYPASS]{LP\_GPIO\_PIN\regindex{x}\_SYNC1\_BYPASS} to enable input signal synchronized on rising edge or on falling edge in the first-level synchronization.
+        \item Configure \hyperref[fielddesc:LPGPIOPINNSYNC2BYPASS]{LP\_GPIO\_PIN\regindex{x}\_SYNC2\_BYPASS} to enable input signal synchronized on rising edge or on falling edge in the second-level synchronization.
+    \end{itemize}
+    \item Configure the LP IO MUX register to enable the input function of GPIO pin \regindex{X}:
+    \begin{itemize}
+        \item Set \hyperref[fielddesc:LPIOMUXGPIONFUNIE]{LP\_IO\_MUX\_GPIO\regindex{x}\_FUN\_IE} to enable input.
+        \item Set or clear \hyperref[fielddesc:LPIOMUXGPIONFUNWPU]{LP\_IO\_MUX\_GPIO\regindex{x}\_FUN\_WPU} and \hyperref[fielddesc:LPIOMUXGPIONFUNWPD]{LP\_IO\_MUX\_GPIO\regindex{x}\_FUN\_WPD}, to enable or disable the internal pull-up and pull-down resistors.
+    \end{itemize}
+\end{enumerate}
+
+
+\section{Peripheral Output via GPIO Matrix}
+\label{sec:iomuxgpio-peripheral-output-via-gpio-matrix}
+
+\subsection{Overview}
+
+To output a peripheral signal via GPIO matrix, follow the general steps below.
+
+For the HP system:
+\begin{itemize}
+    \item Configure HP GPIO matrix to route HP peripheral signals (i.e., the signals listed in the column ``Output Signal" in Table \ref{tab:iomuxgpio-periph-signals-via-hp-gpio-matrix-en}) to one of the 54 GPIO pins (0$\sim$25, 33$\sim$40, 42$\sim$61).
+    \item The output signal is routed from the peripheral into HP GPIO matrix and then into HP IO MUX. HP IO MUX must be configured to set the chosen pin to GPIO function, so that the GPIO output signal can be connected to the pin.
+\end{itemize}
+
+For the detailed programming procedure, see Section \ref{sec:iomuxgpio-output-programming-procedure-hp}.
+
+For the LP system:
+\begin{itemize}
+    \item LP GPIO pins (GPIO0$\sim$GPIO7) are controlled by HP IO MUX by default. First set bit \regindex{n} of \hyperref[fielddesc:LPSYSPADMUXSEL]{LP\_SYS\_PAD\_MUX\_SEL} so that LP IO MUX controls the pin. See Section \ref{sec:iomuxgpio-direct-io}.
+    \item Configure LP GPIO matrix to route LP peripheral signals to one of the 8 LP GPIO pins (GPIO0$\sim$GPIO7).
+    \item The output signal is routed from the LP peripheral into LP GPIO matrix and then into LP IO MUX. LP IO MUX must be configured to set the chosen pin to LP GPIO function, so that the GPIO output signal can be connected to the pin.
+\end{itemize}
+
+For the detailed programming procedure, see Section \ref{sec:iomuxgpio-output-programming-procedure-lp}.
+
+\begin{tiplisting}
+The peripheral signals with output indexes 251$\sim$255 in Table \ref{tab:iomuxgpio-periph-signals-via-hp-gpio-matrix-en} are not connected to any peripheral. They can be configured so that a signal output from one GPIO pin is directly input from another GPIO pin (index: 251$\sim$255).
+\end{tiplisting}
+\vspace{-2em}
+
+\subsection{Simple GPIO Output}
+\label{sec:iomuxgpio-simple-gpio-output}
+
+GPIO matrix can also be used for simple GPIO output, i.e., a GPIO pin can directly output the desired value, without routing any peripheral signal to this pin.
+
+For HP GPIO matrix, the configuration is as follows:
+
+\begin{itemize}
+    \item Set \hyperref[fielddesc:GPIOFUNCNOUTSEL]{GPIO\_FUNC\regindex{x}\_OUT\_SEL} to the special peripheral index 256 (0x100).
+    \item Configure the corresponding bit in \hyperref[regdesc:GPIOOUTREG]{GPIO\_OUT\_REG}/\hyperref[regdesc:GPIOOUT1REG]{GPIO\_OUT1\_REG} to the desired GPIO output value.
+    \item Set the corresponding bit in \hyperref[regdesc:GPIOENABLEW1TSREG]{GPIO\_ENABLE\_W1TS\_REG}/\hyperref[regdesc:GPIOENABLE1W1TSREG]{GPIO\_ENABLE1\_W1TS\_REG} to enable the output of this pin.
+\end{itemize}
+\begin{tiplisting}
+\vspace{-2em}
+\begin{itemize}
+
+\item The bits of \hyperref[regdesc:GPIOOUTREG]{GPIO\_OUT\_REG} correspond to GPIO0$\sim$GPIO31, of which the bits for GPIO26$\sim$GPIO29 are reserved. The bits of \hyperref[regdesc:GPIOOUT1REG]{GPIO\_OUT1\_REG} correspond to GPIO32$\sim$GPIO62, of which the bits for GPIO41 and GPIO62 are reserved.
+\item \textbf{Recommended operation}: use the corresponding W1TS and W1TC registers, for example \hyperref[fielddesc:GPIOOUTW1TS]{GPIO\_OUT\_W1TS}, to set or clear \hyperref[regdesc:GPIOOUTREG]{GPIO\_OUT\_REG}.
+\end{itemize}
+\end{tiplisting}
+For LP GPIO matrix, configure simple GPIO output as follows:
+\begin{itemize}
+    \item Set \hyperref[fielddesc:LPGPIOFUNCNOUTSEL]{LP\_GPIO\_FUNC\regindex{x}\_OUT\_SEL} to the special peripheral index 32 (the reset default value).
+    \item Configure the corresponding bit in \hyperref[regdesc:LPGPIOOUTREG]{LP\_GPIO\_OUT\_REG} to the desired GPIO output value.
+    \item Set the corresponding bit in \hyperref[regdesc:LPGPIOENABLEW1TSREG]{LP\_GPIO\_ENABLE\_W1TS\_REG} to enable the output of this pin.
+\end{itemize}
+
+\begin{tiplisting}
+\textbf{Recommended operation}: use the corresponding W1TS and W1TC registers, for example \hyperref[fielddesc:LPGPIOOUTW1TS]{LP\_GPIO\_OUT\_W1TS} or \hyperref[fielddesc:LPGPIOOUTW1TC]{LP\_GPIO\_OUT\_W1TC}, to set or clear \hyperref[regdesc:LPGPIOOUTREG]{LP\_GPIO\_OUT\_REG}.
+\end{tiplisting}
+
+\subsection{Sigma Delta Modulated Output (SDM)}
+
+\subsubsection{Functional Description}
+
+Eight of the HP peripheral output signals (index: 72$\sim$79 in Table \ref{tab:iomuxgpio-periph-signals-via-hp-gpio-matrix-en}) support 1-bit second-order SDM output. By default, the output is enabled for these eight channels. The Sigma Delta modulator can output a PDM (pulse density modulation) signal with configurable duty cycle. The function of the second-order Sigma Delta modulator is:
+
+\[
+    H(z)=\textrm{X(z)z$^{-1}$} + \textrm{E(z)(1-z$^{-1}$)$^{2}$}
+    \]
+
+E(z) is the quantization error and X(z) is the input.\\
+The Sigma Delta modulator supports scaling down of the HP IO MUX operating clock by a divider of 1$\sim$256:
+\begin{itemize}
+    \item Set \hyperref[fielddesc:GPIOEXTSIGMADELTACLKEN]{GPIO\_EXT\_SIGMADELTA\_CLK\_EN} to enable the modulator clock.
+    \item Configure \hyperref[fielddesc:GPIOEXTSDNPRESCALE]{GPIO\_EXT\_SD\regindex{i}\_PRESCALE} to set the divider. \regindex{i} ranges from 0 to 7, corresponding to the eight signal channels.
+\end{itemize}
+
+After scaling, the clock cycle is equal to one pulse output cycle from the modulator.
+
+\hyperref[fielddesc:GPIOEXTSDNIN]{GPIO\_EXT\_SD\regindex{i}\_IN} is a signed number with a range of [-128, 127]. Configure this field to control the duty cycle$^{*}$ of the PDM output signal.
+
+\begin{itemize}
+    \item \hyperref[fielddesc:GPIOEXTSDNIN]{GPIO\_EXT\_SD\regindex{i}\_IN} = -128, the duty cycle of the modulator output signal is \begin{math}0\% \end{math}.
+    \item \hyperref[fielddesc:GPIOEXTSDNIN]{GPIO\_EXT\_SD\regindex{i}\_IN} = 0, the duty cycle of the modulator output signal is near \begin{math}50\% \end{math}.
+    \item \hyperref[fielddesc:GPIOEXTSDNIN]{GPIO\_EXT\_SD\regindex{i}\_IN} = 127, the duty cycle of the modulator output signal is near \begin{math}100\% \end{math}.
+\end{itemize}
+
+The formula for calculating the PDM signal duty cycle is shown below:
+
+    \[
+    Duty\_Cycle=\frac{\hyperref[fielddesc:GPIOEXTSDNIN]{GPIO\_EXT\_SD\regindex{i}\_IN} + 128} {256}
+    \]
+
+\begin{tiplisting}
+For PDM signals, duty cycle refers to the percentage of high level cycles to the whole statistical period (several pulse cycles, for example, 256 pulse cycles).
+\end{tiplisting}
+
+\subsubsection{SDM Configuration}
+
+Configure SDM as follows:
+
+\begin{itemize}
+    \item Route the SDM output to the corresponding pin via HP GPIO matrix, see Section \ref{sec:iomuxgpio-output-programming-procedure}.
+    \item Set \hyperref[fielddesc:GPIOEXTSIGMADELTACLKEN]{GPIO\_EXT\_SIGMADELTA\_CLK\_EN} to enable the SDM clock.
+    \item Configure \hyperref[fielddesc:GPIOEXTSDNPRESCALE]{GPIO\_EXT\_SD\regindex{i}\_PRESCALE} to set the clock divider value.
+    \item Configure \hyperref[fielddesc:GPIOEXTSDNIN]{GPIO\_EXT\_SD\regindex{i}\_IN} to set the duty cycle of the SDM output signal.
+\end{itemize}
+
+\subsection{Programming Procedure}\label{sec:iomuxgpio-output-programming-procedure}
+
+\subsubsection{HP GPIO Matrix}
+\label{sec:iomuxgpio-output-programming-procedure-hp}
+As shown in Figure \ref{fig:iomuxgpio-overview-detail}, a signal listed in the column ``Output Signal" in Table \ref{tab:iomuxgpio-periph-signals-via-hp-gpio-matrix-en} goes through HP GPIO matrix into HP IO MUX, and then is connected to a GPIO pin.
+
+To output peripheral signal \regindex{Y} to a particular GPIO pin \regindex{X}, follow the steps below:
+
+\begin{enumerate}
+    \item Configure \hyperref[regdesc:GPIOFUNCNOUTSELCFGREG]{GPIO\_FUNC\regindex{x}\_OUT\_SEL\_CFG\_REG} and \hyperref[regdesc:GPIOENABLEREG]{GPIO\_ENABLE\_REG}[\regindex{x}] in HP GPIO matrix. Recommended operation: use the corresponding \hyperref[regdesc:GPIOENABLEW1TSREG]{W1TS} (write 1 to set) and \hyperref[regdesc:GPIOENABLEW1TCREG]{W1TC} (write 1 to clear) registers to update the value in \hyperref[regdesc:GPIOENABLEREG]{GPIO\_ENABLE\_REG}.
+
+
+    \begin{itemize}
+        \item Set the \hyperref[fielddesc:GPIOFUNCNOUTSEL]{GPIO\_FUNC\regindex{x}\_OUT\_SEL} field in \hyperref[regdesc:GPIOFUNCNOUTSELCFGREG]{GPIO\_FUNC\regindex{x}\_OUT\_SEL\_CFG\_REG} to the index of the desired peripheral output signal \regindex{Y}.
+        \item To force the signal to be enabled as an output, set the \hyperref[fielddesc:GPIOFUNCNOESEL]{GPIO\_FUNC\regindex{x}\_OE\_SEL} field in \hyperref[regdesc:GPIOFUNCNOUTSELCFGREG]{GPIO\_FUNC\regindex{x}\_OUT\_SEL\_CFG\_REG}, and also set the corresponding bit in \hyperref[regdesc:GPIOENABLEW1TSREG]{GPIO\_ENABLE\_W1TS\_REG}. Alternatively, clear \hyperref[fielddesc:GPIOFUNCNOESEL]{GPIO\_FUNC\regindex{x}\_OE\_SEL} to use the output enable signal from the peripheral, in which case the output enable signal is decided by internal logic, for example the SPIQ\_oe signal in the column ``Output Enable Signal when \hyperref[fielddesc:GPIOFUNCNOESEL]{GPIO\_FUNC\regindex{n}\_OE\_SEL} = 0" in Table \ref{tab:iomuxgpio-periph-signals-via-hp-gpio-matrix-en}.
+       \item Set the corresponding bit in \hyperref[regdesc:GPIOENABLEW1TCREG]{GPIO\_ENABLE\_W1TC\_REG} to disable the output from the GPIO pin.
+    \end{itemize}
+    \item For an open drain output, set \hyperref[fielddesc:GPIOPINNPADDRIVER]{GPIO\_PIN\regindex{x}\_PAD\_DRIVER} in \hyperref[regdesc:GPIOPINNREG]{GPIO\_PIN\regindex{x}\_REG}.
+    \item Configure \hyperref[regdesc:IOMUXGPIONREG]{IO\_MUX\_GPIO\regindex{x}\_REG} to select the output signal via HP GPIO matrix as follows:
+    \begin{itemize}
+        \item Set \hyperref[fielddesc:IOMUXGPIONMCUSEL]{IO\_MUX\_GPIO\regindex{x}\_MCU\_SEL} to the desired pin function. Select the numeric value 1 here, i.e., Function 1 (GPIO function), which applies to all pins.
+        \item Set the \hyperref[fielddesc:IOMUXGPIONFUNDRV]{IO\_MUX\_GPIO\regindex{x}\_FUN\_DRV} field to the desired drive strength value (0$\sim$3). The higher the value, the stronger the output drive capability.
+        \item In open drain mode, set or clear \hyperref[fielddesc:IOMUXGPIONFUNWPU]{IO\_MUX\_GPIO\regindex{x}\_FUN\_WPU} and \hyperref[fielddesc:IOMUXGPIONFUNWPD]{IO\_MUX\_GPIO\regindex{x}\_FUN\_WPD} to enable or disable the pull-up and pull-down resistors.
+    \end{itemize}
+    \item Enable hysteresis as described in Section \ref{sec:iomuxgpio-hysteresis}.
+
+\end{enumerate}
+
+\begin{tiplisting}
+\vspace{-2em}
+\begin{itemize}
+\item \label{others:iomuxgpio-note-output-1} The output signal from a single peripheral can be sent to multiple pins simultaneously.
+\item \label{others:iomuxgpio-note-output-2} The output signal can be inverted by setting \hyperref[fielddesc:GPIOFUNCNOUTINVSEL]{GPIO\_FUNC\regindex{x}\_OUT\_INV\_SEL}.
+\end{itemize}
+\end{tiplisting}
+
+\subsubsection{LP GPIO Matrix}
+\label{sec:iomuxgpio-output-programming-procedure-lp}
+To output LP peripheral signal \regindex{Y} to an LP GPIO pin \regindex{X}, follow the steps below:
+\begin{enumerate}
+    \item Configure \hyperref[regdesc:LPGPIOFUNCNOUTSELCFGREG]{LP\_GPIO\_FUNC\regindex{x}\_OUT\_SEL\_CFG\_REG} and \hyperref[regdesc:LPGPIOENABLEREG]{LP\_GPIO\_ENABLE\_REG}[\regindex{x}] in LP GPIO matrix. Recommended operation: use the corresponding \hyperref[regdesc:LPGPIOENABLEW1TSREG]{W1TS} (write 1 to set) and \hyperref[regdesc:LPGPIOENABLEW1TCREG]{W1TC} (write 1 to clear) registers to update the value in \hyperref[regdesc:LPGPIOENABLEREG]{LP\_GPIO\_ENABLE\_REG}.
+     \begin{itemize}
+        \item Set the \hyperref[fielddesc:LPGPIOFUNCNOUTSEL]{LP\_GPIO\_FUNC\regindex{x}\_OUT\_SEL} field in \hyperref[regdesc:LPGPIOFUNCNOUTSELCFGREG]{LP\_GPIO\_FUNC\regindex{x}\_OUT\_SEL\_CFG\_REG} to the index of the desired peripheral output signal \regindex{Y}.
+        \item To force the signal to be enabled as an output, set the \hyperref[fielddesc:LPGPIOFUNCNOESEL]{LP\_GPIO\_FUNC\regindex{x}\_OE\_SEL} field in \hyperref[regdesc:LPGPIOFUNCNOUTSELCFGREG]{LP\_GPIO\_FUNC\regindex{x}\_OUT\_SEL\_CFG\_REG}, and also set the corresponding bit in \hyperref[regdesc:LPGPIOENABLEW1TSREG]{LP\_GPIO\_ENABLE\_W1TS\_REG}. Alternatively, clear \hyperref[fielddesc:LPGPIOFUNCNOESEL]{LP\_GPIO\_FUNC\regindex{x}\_OE\_SEL} to use the output enable signal from the peripheral, in which case the output enable signal is decided by internal logic; see the corresponding column in Table \ref{tab:iomuxgpio-periph-signals-via-lp-gpio-matrix-en}.
+       \item Set the corresponding bit in \hyperref[regdesc:LPGPIOENABLEW1TCREG]{LP\_GPIO\_ENABLE\_W1TC\_REG} to disable the output from the LP GPIO pin.
+    \end{itemize}
+    \item For an open drain output, set \hyperref[fielddesc:LPGPIOPINNPADDRIVER]{LP\_GPIO\_PIN\regindex{x}\_PAD\_DRIVER} in \hyperref[regdesc:LPGPIOPINNREG]{LP\_GPIO\_PIN\regindex{x}\_REG}.
+    \item Set bit \regindex{x} of \hyperref[fielddesc:LPSYSPADMUXSEL]{LP\_SYS\_PAD\_MUX\_SEL} so that LP IO MUX controls LP GPIO pin \regindex{X}.
+    \item Configure \hyperref[regdesc:LPIOMUXGPIONREG]{LP\_IO\_MUX\_GPIO\regindex{x}\_REG} to select the output signal via LP GPIO matrix as follows:
+    \begin{itemize}
+        \item Set \hyperref[fielddesc:LPIOMUXGPIONMCUSEL]{LP\_IO\_MUX\_GPIO\regindex{x}\_MCU\_SEL} to the desired pin function. Select the numeric value 1 here, i.e., Function 1 (LP GPIO function), which applies to all pins.
+        \item Set the \hyperref[fielddesc:LPIOMUXGPIONFUNDRV]{LP\_IO\_MUX\_GPIO\regindex{x}\_FUN\_DRV} field to the desired drive strength value (0$\sim$3). The higher the value, the stronger the output drive capability.
+        \item In open drain mode, set or clear \hyperref[fielddesc:LPIOMUXGPIONFUNWPU]{LP\_IO\_MUX\_GPIO\regindex{x}\_FUN\_WPU} and \hyperref[fielddesc:LPIOMUXGPIONFUNWPD]{LP\_IO\_MUX\_GPIO\regindex{x}\_FUN\_WPD} to enable or disable the pull-up and pull-down resistors.
+    \end{itemize}
+    \item Enable hysteresis as described in Section \ref{sec:iomuxgpio-hysteresis}.
+\end{enumerate}
+
+\section{Direct Input and Output via IO MUX}
+\label{sec:iomuxgpio-direct-io}
+
+\subsection{Overview}
+
+Digital signals such as SPI and JTAG can bypass GPIO matrix for better high-frequency digital performance. Therefore, such signals can be input and output directly via IO MUX. This option is less flexible than routing signals via GPIO matrix, as the IO MUX register for each GPIO pin can only select from a limited number of functions, but better high-frequency digital performance can be achieved.
+
+\chipname{} provides 8 GPIO pins (GPIO0$\sim$GPIO7) with low-power (LP) capabilities. These pins can be controlled by either HP IO MUX or LP IO MUX. If controlled by LP IO MUX, these pins bypass HP IO MUX and HP GPIO matrix, and are used directly by the peripherals in the LP system.
+
+When configured as LP GPIO pins, these pins can still be controlled by the peripherals in the LP system when the chip is in Deep-sleep mode, and can also act as wakeup sources to wake up the chip from Deep-sleep.
+
+\subsection{Functional Description}
+
+The LP pins (GPIO0$\sim$GPIO7) are controlled by \hyperref[fielddesc:LPSYSPADMUXSEL]{LP\_SYS\_PAD\_MUX\_SEL\regindex{[n]}} (\regindex{n} = 0$\sim$7) in \hyperref[regdesc:LPSYSPADCTRLREG]{LP\_SYS\_PADCTRL\_REG}. This bit[\regindex{n}] is 0 by default, meaning that input/output signals are routed via HP IO MUX. If that bit is 1, LP IO MUX controls the pin through LP\_IO\_MUX\_GPIO\regindex{n}\_REG.
+ Table \ref{tab:iomuxgpio-lp-iomux-pin-functions-en} lists the LP functions of the LP GPIO pins. Note that \hyperref[regdesc:LPIOMUXGPIONREG]{LP\_IO\_MUX\_GPIO\regindex{n}\_REG} applies the LP GPIO pin numbering. In \chipname{}, the numbering of LP GPIO pins is the same as that of the HP GPIO pins.
+
+\subsubsection{HP IO MUX}
+For HP peripheral input signals, the following two fields must be configured in order to bypass HP GPIO matrix:
+
+\begin{enumerate}
+\item \hyperref[fielddesc:IOMUXGPIONMCUSEL]{IO\_MUX\_GPIO\regindex{x}\_MCU\_SEL} of the GPIO pin must be configured to the corresponding pin function. Table \ref{tab:iomuxgpio-hp-iomux-pin-functions-en} lists the pin functions.
+\item Clear \hyperref[fielddesc:GPIOSIGAINSEL]{GPIO\_SIG\regindex{y}\_IN\_SEL} to route the input signal directly to the peripheral.
+\end{enumerate}
+
+For HP peripheral output signals, to bypass HP GPIO matrix it is only necessary to configure \hyperref[fielddesc:IOMUXGPIONMCUSEL]{IO\_MUX\_GPIO\regindex{x}\_MCU\_SEL} of the GPIO pin to the corresponding pin function.
+
+\subsubsection{LP IO MUX}
+For LP peripheral input signals, the following two fields must be configured in order to bypass LP GPIO matrix:
+\begin{enumerate}
+    \item Configure \hyperref[fielddesc:LPIOMUXGPIONMCUSEL]{LP\_IO\_MUX\_GPIO\regindex{x}\_MCU\_SEL} of the corresponding LP GPIO pin to the required pin function. The available functions are listed in Table \ref{tab:iomuxgpio-lp-iomux-pin-functions-en}.
+    \item Clear \hyperref[fielddesc:LPGPIOSIGAINSEL]{LP\_GPIO\_SIG\regindex{y}\_IN\_SEL} to route the input signal directly to the peripheral.
+\end{enumerate}
+\begin{tiplisting}
+Not all peripheral input/output signals can be connected to the peripherals directly via IO MUX. Some input/output signals can only be connected to the peripherals via GPIO matrix. For details, see Table \ref{tab:iomuxgpio-periph-signals-via-hp-gpio-matrix-en} and Table \ref{tab:iomuxgpio-periph-signals-via-lp-gpio-matrix-en}.
+\end{tiplisting}
+
+\section{CNNT (GMAC/SDIO) Dedicated GPIO Control}
+\label{sec:iomuxgpio-cnnt-pad-ctrl}
+In \chipname{}, CNNT (Connectivity) is a power domain that can be powered up and down independently. It contains GMAC, SDIO, and a group of GPIOs dedicated to them, so its internal logic does not fail when the HP domain is powered down. In this case, these GPIOs can remain operational and can wake up the system from the powered-down state through the PMU EXT-IO wakeup path. For more information, see Section \ref{sec:iomuxgpio-cnnt-ext-io-wakeup}.
+
+Therefore, in addition to being controlled as regular GPIOs by HP IO MUX and HP GPIO matrix, the group of GPIO pins related to GMAC and SDIO can also be controlled by a \textbf{CNNT dedicated GPIO control path}, which is used for the direct connection to an external GMAC PHY and an SDIO slave. This dedicated path is managed by the CNNT\_IO\_MUX registers described in Section \ref{sec:iomuxgpio-cnnt-iomux-reg-summ}. The pins involved are as follows:
+\begin{itemize}
+    \item GMAC: GPIO13$\sim$GPIO19, 7 pins in total, which can be used for RMII\_CLK, RX\_CLK, PHY\_RXDV, PHY\_RXD0$\sim$PHY\_RXD3
+    \item SDIO: GPIO20$\sim$GPIO25, 6 pins in total, which can be used for DATA0$\sim$DATA3, CLK, CMD
+\end{itemize}
+
+\subsection{Dual-Source Control}
+Each group of pins above can use either of the two control paths, selected by the dedicated selection bits in \hyperref[regdesc:CNNTIOMUXCTRLREG]{CNNT\_IO\_MUX\_CTRL\_REG}:
+\begin{itemize}
+    \item \hyperref[fielddesc:CNNTIOMUXGMACPADPINCTRLDEDSEL]{CNNT\_IO\_MUX\_GMAC\_PAD\_PIN\_CTRL\_DED\_SEL}: controls all 7 GMAC pins
+    \item \hyperref[fielddesc:CNNTIOMUXSDIOPADPINCTRLDEDSEL]{CNNT\_IO\_MUX\_SDIO\_PAD\_PIN\_CTRL\_DED\_SEL}: controls all 6 SDIO pins
+\end{itemize}
+\begin{itemize}
+    \item Bit = 0 (reset default): the \textbf{generic HP IO MUX path} is used. The pin then serves as a regular GPIO or another IO MUX function, and its electrical properties are controlled by \hyperref[regdesc:IOMUXGPIONREG]{IO\_MUX\_GPIO\regindex{n}\_REG}.
+    \item Bit = 1: the \textbf{CNNT dedicated path} is used. The pin is then driven directly by the GMAC PHY or SDIO, and its electrical properties are controlled by the CNNT\_IO\_MUX pin registers described in this section.
+\end{itemize}
+\begin{tiplisting}
+The dedicated selection bits take effect at subsystem granularity, with one bit for GMAC and one bit for SDIO. It is not possible to select the path for an individual pin.
+\end{tiplisting}
+
+\subsection{Structure}
+The CNNT dedicated GPIO control adopts a four-level structure:
+\begin{enumerate}
+    \item \textbf{Register file} (CNNT\_IO\_MUX registers): stores the configuration values written by software.
+    \item \textbf{Electrical control}: converts the register values into electrical properties. It implements the dual-source selection between normal execution and sleep mode as well as the hysteresis source selection between eFuse and register, and generates the electrical signals on the dedicated side.
+    \item \textbf{Dedicated/generic selection}: selects between the CNNT dedicated side and the generic IO MUX side according to the DED\_SEL bits described above.
+    \item \textbf{Physical pads}: 7 pads for GMAC (TOUCH\_PAD cells) and 6 pads for SDIO (SD\_GPIO cells).
+\end{enumerate}
+
+\subsection{Pin Electrical Configuration}
+The electrical properties of each CNNT pin are controlled by its corresponding CNNT\_IO\_MUX\_\{pad\}\_REG register, for example \hyperref[regdesc:CNNTIOMUXGMACRMIICLKREG]{CNNT\_IO\_MUX\_GMAC\_RMII\_CLK\_REG}. Each register provides dual sources: the FUN\_* fields apply during normal execution and the MCU\_* fields apply in sleep mode. The meanings of the fields are as follows:
+\begin{itemize}
+    \item FUN\_DRV and MCU\_DRV: drive strength, 0$\sim$3 corresponding to approximately 5/10/20/40 mA
+    \item FUN\_IE and MCU\_IE: input enable
+    \item FUN\_WPU and FUN\_WPD: pull-up and pull-down during normal execution
+    \item MCU\_WPU and MCU\_WPD: pull-up and pull-down in sleep mode
+    \item SLP\_SEL: when set to 1, the pin switches to the MCU\_* configuration once the chip enters sleep mode
+    \item HYS\_SEL: hysteresis source selection:
+    \begin{itemize}
+        \item 0: the output enable signal of eFuse
+        \item 1: the HYS\_EN field of this register
+    \end{itemize}
+    \item HYS\_EN: whether hysteresis is enabled when HYS\_SEL = 1
+\end{itemize}
+\begin{tiplisting}
+The output enable of a CNNT pin is driven by the peripheral function logic, so there is no OE field in the registers. Software controls the input direction through FUN\_IE or MCU\_IE.
+\end{tiplisting}
+
+\subsection{Configuration Procedure}
+Taking the CNNT dedicated path as an example, the recommended steps to configure a CNNT pin are as follows:
+\begin{enumerate}
+    \item Enable the clock: make sure that \hyperref[fielddesc:CNNTIOMUXCLKEN]{CNNT\_IO\_MUX\_CLK\_EN} in \hyperref[regdesc:CNNTIOMUXCLOCKGATEREG]{CNNT\_IO\_MUX\_CLOCK\_GATE\_REG} is 1. By default after reset, the clock runs freely.
+    \item Select the path: set the corresponding DED\_SEL bit in \hyperref[regdesc:CNNTIOMUXCTRLREG]{CNNT\_IO\_MUX\_CTRL\_REG} to 1, so that this group of pins uses the CNNT dedicated path.
+    \item Configure the electrical properties: set FUN\_DRV, FUN\_IE, FUN\_WPU, and FUN\_WPD in the CNNT\_IO\_MUX\_\{pad\}\_REG register of the corresponding pin.
+    \item Hysteresis (optional): to control hysteresis by software, first set HYS\_SEL to 1, and then configure HYS\_EN. Otherwise, keep HYS\_SEL as 0 to use the eFuse default value.
+    \item Sleep behavior (optional): to keep the pin in a specific state in sleep mode, set SLP\_SEL to 1 and configure MCU\_IE, MCU\_WPU, MCU\_WPD, and MCU\_DRV.
+\end{enumerate}
+\begin{tiplisting}
+If the generic HP IO MUX path is used (DED\_SEL = 0), the electrical properties of the pin are controlled by \hyperref[regdesc:IOMUXGPIONREG]{IO\_MUX\_GPIO\regindex{n}\\\_REG} of HP IO MUX, and the corresponding pin registers of CNNT\_IO\_MUX do not take effect. For the function, clock, and reset configuration of an external GMAC PHY and an SDIO slave, see Chapter \ref{mod:ethernetmac} \textit{\nameref{mod:ethernetmac}} and Chapter \ref{mod:sdhost} \textit{\nameref{mod:sdhost}}.
+\end{tiplisting}
+
+\section{Analog Functions}
+\label{subsec:analog_func_config}
+
+\chipname{} provides 41 GPIO pins with analog functions, including 6 LP GPIO pins (GPIO0, GPIO1, GPIO4$\sim$GPIO7) and 35 HP GPIO pins.
+See Table \ref{tab:iomuxgpio-analog-functions-en}.
+
+When a pin is used for analog purposes, make sure this pin is left floating. In this case, the external analog signal is directly connected to the internal analog signal via the GPIO pin. The configuration is as follows:
+
+\begin{itemize}
+    \item Clear \hyperref[fielddesc:IOMUXGPIONFUNIE]{IO\_MUX\_GPIO\regindex{n}\_FUN\_IE}, \hyperref[fielddesc:IOMUXGPIONFUNWPU]{IO\_MUX\_GPIO\regindex{n}\_FUN\_WPU}, and \hyperref[fielddesc:IOMUXGPIONFUNWPD]{IO\_MUX\_GPIO\regindex{n}\_FUN\_WPD}, to set the pin floating.
+    \item Write 1 to the corresponding bit in \hyperref[regdesc:GPIOENABLEW1TCREG]{GPIO\_ENABLE\_W1TC}, to clear output enable.
+\end{itemize}
+
+To use the analog functions listed in Table \ref{tab:iomuxgpio-analog-functions-en}, please refer to the following related chapters:
+
+\begin{itemize}
+    \item For XTAL\_32K related functions, see Chapter \ref{mod:lowpowm} \textit{\nameref{mod:lowpowm}}.
+    \item For USB related functions, see Chapter \ref{mod:usbotghs} \textit{\nameref{mod:usbotghs}} and Chapter \ref{mod:usbserialjtag} \textit{\nameref{mod:usbserialjtag}}.
+    \item For TOUCH related functions, see Chapter \ref{mod:tchsen} \textit{\nameref{mod:tchsen}}.
+    \item For ADC related functions, see Chapter \ref{mod:adc} \textit{\nameref{mod:adc}}.
+    \item For DAC related functions, see Chapter \ref{mod:dac} \textit{\nameref{mod:dac}}.
+    \item For analog voltage comparator functions, see Chapter \ref{mod:anacom} \textit{\nameref{mod:anacom}}.
+\end{itemize}
+
+
+\section{Pin Functions in Light-sleep Mode}\label{sec:iomuxgpio-pin-func-light-sleep}
+
+Pins may provide different functions when \chipname{} is in Light-sleep mode. If \hyperref[fielddesc:IOMUXGPIONSLPSEL]{IO\_MUX\_GPIO\regindex{n}\_SLP\_SEL} in \hyperref[regdesc:IOMUXGPIONREG]{IO\_MUX\_GPIO\regindex{n}\_REG} of a GPIO pin is set, a different set of registers is used to control the pin when the chip is in Light-sleep mode.
+
+\begin{longtable}[c]{|p{3.5cm}|m{5.5cm}|m{5.8cm}|}
+\caption{IO MUX Registers Controlling Pin Functions in Light-sleep Mode}
+\label{tab:iomuxgpio-pin-function-register-light-sleep-mode} \\
+ \hline
+ \rowcolor{lightgray}
+   & \textbf{Normal Execution} & \textbf{Light-sleep Mode} \\
+ \rowcolor{lightgray}
+   \multirow{-2}{*}{\textbf{IO MUX Function}}  & \textbf{OR \hyperref[fielddesc:IOMUXGPIONSLPSEL]{IO\_MUX\_GPIO\regindex{n}\_SLP\_SEL} = 0} & \textbf{AND \hyperref[fielddesc:IOMUXGPIONSLPSEL]{IO\_MUX\_GPIO\regindex{n}\_SLP\_SEL} = 1} \\
+ \hline
+Output Drive Strength & \hyperref[fielddesc:IOMUXGPIONFUNDRV]{IO\_MUX\_GPIO\regindex{n}\_FUN\_DRV} & \hyperref[fielddesc:IOMUXGPIONMCUDRV]{IO\_MUX\_GPIO\regindex{n}\_MCU\_DRV} \\
+\hline
+Pull-up Resistor & \hyperref[fielddesc:IOMUXGPIONFUNWPU]{IO\_MUX\_GPIO\regindex{n}\_FUN\_WPU} & \hyperref[fielddesc:IOMUXGPIONMCUWPU]{IO\_MUX\_GPIO\regindex{n}\_MCU\_WPU} \\
+\hline
+Pull-down Resistor & \hyperref[fielddesc:IOMUXGPIONFUNWPD]{IO\_MUX\_GPIO\regindex{n}\_FUN\_WPD} & \hyperref[fielddesc:IOMUXGPIONMCUWPD]{IO\_MUX\_GPIO\regindex{n}\_MCU\_WPD} \\
+\hline
+Input Enable & \hyperref[fielddesc:IOMUXGPIONFUNIE]{IO\_MUX\_GPIO\regindex{n}\_FUN\_IE} & \hyperref[fielddesc:IOMUXGPIONMCUIE]{IO\_MUX\_GPIO\regindex{n}\_MCU\_IE} \\
+\hline
+Output Enable & \hyperref[fielddesc:GPIOFUNCNOESEL]{OE\_SEL}$^{*}$ from HP GPIO matrix & \hyperref[fielddesc:IOMUXGPIONMCUOE]{IO\_MUX\_GPIO\regindex{n}\_MCU\_OE} \\
+\hline
+\end{longtable}
+
+
+\begin{tiplisting}
+* If \hyperref[fielddesc:IOMUXGPIONSLPSEL]{IO\_MUX\_GPIO\regindex{n}\_SLP\_SEL} is set to 0, pin functions remain the same in both normal execution and Light-sleep mode. In this case, for the detailed output enable configuration, please refer to Section \ref{sec:iomuxgpio-output-programming-procedure}.
+
+\end{tiplisting}
+
+\section{Pin Hold Feature}\label{sec:iomuxgpio-pin-hold}
+
+Each GPIO pin has an individual Hold function, controlled by the Power Management Unit (PMU) or by registers. When the Hold function of a pin is enabled, the pin state is latched at that moment and will not change, no matter how the internal signals change or how the IO MUX or GPIO configuration is modified. If an application needs the pin state to remain unchanged during a core reset triggered by a watchdog timeout or by Deep-sleep, the Hold function must be enabled in advance.
+
+The Hold state of each GPIO pin is jointly controlled by the pin's own Hold enable signal and the global Hold enable signal, combined through an \textbf{OR operation}.
+\begin{itemize}
+    \item Hold signal of each individual GPIO pin
+    \begin{itemize}
+        \item The following registers in the LP\_SYS module control the Hold signal of each GPIO pin:
+        \begin{itemize}
+            \item LP\_SYS\_PAD\_HOLD controls the LP GPIOs (GPIO0$\sim$GPIO7).
+            \item LP\_SYS\_HP\_GPIO\_O\_HOLD\_CTRL0\_REG controls HP GPIO8$\sim$GPIO39 (bit0 corresponds to GPIO8).
+            \item LP\_SYS\_HP\_GPIO\_O\_HOLD\_CTRL1\_REG controls HP GPIO40$\sim$GPIO61 (bit0 corresponds to GPIO40).
+        \end{itemize}
+        \end{itemize}
+    \item Global Hold signal
+        \begin{itemize}
+            \item Global Hold signal of HP GPIO pins
+            \begin{itemize}
+                \item \hyperref[fielddesc:PMUTIEHIGHHPPADHOLDALL]{PMU\_TIE\_HIGH\_HP\_PAD\_HOLD\_ALL}: enables the global Hold signal of all HP GPIO pins.
+                \item \hyperref[fielddesc:PMUTIELOWHPPADHOLDALL]{PMU\_TIE\_LOW\_HP\_PAD\_HOLD\_ALL}: disables the global Hold signal of all HP GPIO pins.
+            \end{itemize}
+            \item Global Hold signal of LP GPIO pins
+            \begin{itemize}
+                \item \hyperref[fielddesc:PMUTIEHIGHLPPADHOLDALL]{PMU\_TIE\_HIGH\_LP\_PAD\_HOLD\_ALL}: enables the global Hold signal of LP GPIO pins.
+                \item \hyperref[fielddesc:PMUTIELOWLPPADHOLDALL]{PMU\_TIE\_LOW\_LP\_PAD\_HOLD\_ALL}: disables the global Hold signal of all LP GPIO pins.
+            \end{itemize}
+        \end{itemize}
+    \end{itemize}
+
+The Hold function of the pins can be enabled or disabled in any of the following ways.
+
+\begin{itemize}
+    \item \textbf{Method 1: enable or disable the Hold function of an individual pin}\\
+    To maintain the input/output state of a pin during Deep-sleep, set the corresponding bit in the relevant Hold register: LP\_SYS\_PAD\_HOLD for LP GPIOs (GPIO0$\sim$GPIO7), LP\_SYS\_HP\_GPIO\_O\_HOLD\_CTRL0\_REG for HP GPIO8$\sim$GPIO39, and LP\_SYS\_HP\_GPIO\_O\_HOLD\_CTRL1\_REG for HP GPIO40$\sim$GPIO61. After the chip is woken up, clear the corresponding bit in these registers to disable the Hold function.
+    \item \textbf{Method 2: enable or disable the Hold function of all HP pins and LP pins}\\
+    \begin{itemize}
+        \item HP pins\\
+        Set \hyperref[fielddesc:PMUTIEHIGHHPPADHOLDALL]{PMU\_TIE\_HIGH\_HP\_PAD\_HOLD\_ALL} to maintain the input/output state of all HP pins; set \hyperref[fielddesc:PMUTIELOWHPPADHOLDALL]{PMU\_TIE\_LOW\_HP\_PAD\_HOLD\_ALL} to disable the Hold function of all HP pins.
+        \item LP pins\\
+        Set \hyperref[fielddesc:PMUTIEHIGHLPPADHOLDALL]{PMU\_TIE\_HIGH\_LP\_PAD\_HOLD\_ALL} to maintain the input/output state of all LP pins; set \hyperref[fielddesc:PMUTIELOWLPPADHOLDALL]{PMU\_TIE\_LOW\_LP\_PAD\_HOLD\_ALL} to disable the Hold function of all LP pins.
+    \end{itemize}
+    \item \textbf{Method 3: use a PMU task}\\
+    Before the chip enters Deep-sleep, a PMU task can be configured to hold the state of all HP pins. After entering Deep-sleep, the PMU automatically holds the values of these HP pins.
+\end{itemize}
+
+
+\section{Hysteresis Characteristics of GPIO Pins}\label{sec:iomuxgpio-hysteresis}
+
+Each GPIO pin has a hysteresis function. When hysteresis is not enabled, as shown in Figure \ref{fig:iomuxgpio-hysteresis-disabled}, the level flip of the signal (C) input to the chip internals from the chip pad (PAD) has only one threshold (Vt, about 1.7 V). When the voltage on the PAD is higher than Vt, the level of C is high. Otherwise, it is low. However, if there is noise on the PAD, the signal on C may be affected.
+
+
+\begin{figure}[H]
+    \centering
+    \fbox{\includegraphics[width=0.8\textwidth]{\modulefiles/figures/10-IOMUXGPIO-hysteresis-disabled}}
+    \caption{Example of Level Flip on the Chip Pad — Hysteresis Function Not Enabled}
+    \label{fig:iomuxgpio-hysteresis-disabled}
+\end{figure}
+
+When hysteresis is enabled, as shown in Figure \ref{fig:iomuxgpio-hysteresis-enabled}, the level flip of C has two thresholds, namely the high-level threshold (Vth, about 1.7 V) and the low-level threshold (Vtl, about 1.4 V). When the voltage of the PAD goes from low to high, if the voltage is higher than Vth, the level of C is high. When the voltage of the PAD goes from high to low, if the voltage is lower than Vtl, the level of C is low. When the voltage of the PAD is between Vth and Vtl, the level of C does not change. The hysteresis function mitigates the impact of noise and plays an anti-interference role, reducing the number of level flips of C.
+
+\begin{figure}[H]
+    \centering
+    \fbox{\includegraphics[width=0.8\textwidth]{\modulefiles/figures/10-IOMUXGPIO-hysteresis-enabled}}
+    \caption{Example of Level Flip on the Chip Pad — Hysteresis Function Enabled}
+    \label{fig:iomuxgpio-hysteresis-enabled}
+\end{figure}
+
+To enable the hysteresis function, follow the steps below. In this section, \regindex{n} ranges over 0$\sim$25, 33$\sim$40, and 42$\sim$61, corresponding to GPIO0$\sim$GPIO25, GPIO33$\sim$GPIO40, and GPIO42$\sim$GPIO61.
+
+\begin{itemize}
+    \item When \hyperref[fielddesc:IOMUXGPIONHYSSEL]{IO\_MUX\_GPIO\regindex{n}\_HYS\_SEL} is 0, the hysteresis function of all these pins is controlled by eFuse:
+    \begin{itemize}
+        \item When \hyperref[fielddesc:EFUSEHYSENPAD]{EFUSE\_HYS\_EN\_PAD} is 1, the hysteresis function is enabled.
+        \item When \hyperref[fielddesc:EFUSEHYSENPAD]{EFUSE\_HYS\_EN\_PAD} is 0, the hysteresis function is disabled.
+    \end{itemize}
+    \item When \hyperref[fielddesc:IOMUXGPIONHYSSEL]{IO\_MUX\_GPIO\regindex{n}\_HYS\_SEL} is 1, the hysteresis function of GPIO\regindex{n} is controlled by software:
+    \begin{itemize}
+        \item Set \hyperref[fielddesc:IOMUXGPIONHYSEN]{IO\_MUX\_GPIO\regindex{n}\_HYS\_EN} to 1 to enable the hysteresis function.
+        \item Set \hyperref[fielddesc:IOMUXGPIONHYSEN]{IO\_MUX\_GPIO\regindex{n}\_HYS\_EN} to 0 to disable the hysteresis function.
+    \end{itemize}
+\end{itemize}
+
+\textbf{Recommended Operation}:\\
+\begin{itemize}
+    \item Set \hyperref[fielddesc:IOMUXGPIONHYSSEL]{IO\_MUX\_GPIO\regindex{n}\_HYS\_SEL} to 1
+    \item Configure \hyperref[fielddesc:IOMUXGPIONHYSEN]{IO\_MUX\_GPIO\regindex{n}\_HYS\_EN} to enable or disable the hysteresis function for GPIO\regindex{n}.
+\end{itemize}
+
+
+\section{Power Supplies and Management of GPIO Pins}\label{sec:iomuxgpio-power-supplies}
+
+\subsection{Power Supplies of GPIO Pins}
+For the power supply of GPIO pins, please refer to the pin definition section in \textit{\href{https://www.espressif.com/sites/default/files/documentation/esp32-s31_datasheet_en.pdf}{\chipname{} Datasheet}}.
+\begin{itemize}
+    \item All pins can be used to wake up the chip from Light-sleep.
+    \item LP GPIO pins (GPIO0$\sim$GPIO7) can be used to wake up the chip from Deep-sleep.
+    \item The GMAC dedicated pins (GPIO13$\sim$GPIO19) and the SDIO dedicated pins (GPIO20$\sim$GPIO25) can also wake up the chip from Deep-sleep through the PMU EXT-IO path. For details, see Section \ref{sec:iomuxgpio-cnnt-ext-io-wakeup}.
+\end{itemize}
+
+\subsection{Power Supply Management}
+
+ The pins of \chipname{} can be supplied by the following power domains.
+
+\begin{itemize}
+    \item VDDPST1: the IO power supply for GPIO0$\sim$GPIO19
+    \item VDDPST2: the IO power supply for GPIO20$\sim$GPIO25 (SDIO dedicated GPIOs), and for GPIO26$\sim$GPIO28 and GPIO30$\sim$GPIO32 (pins dedicated to external flash)
+    \item VDDPST3: the IO power supply for GPIO33$\sim$GPIO49
+    \item VDDPST4: the IO power supply for GPIO50$\sim$GPIO61
+\end{itemize}
+
+\section{HP Peripheral Signal List}
+\label{sec:iomuxgpio-hp-peripheral-signals}
+
+Table \ref{tab:iomuxgpio-periph-signals-via-hp-gpio-matrix-en} lists all the peripheral input/output signals via HP GPIO matrix.
+
+\hyperref[fielddesc:GPIOFUNCNOESEL]{GPIO\_FUNC\regindex{n}\_OE\_SEL} selects the output-enable source:
+
+\begin{itemize}
+    \item \hyperref[fielddesc:GPIOFUNCNOESEL]{GPIO\_FUNC\regindex{n}\_OE\_SEL} = 1: the corresponding bit \regindex{n} in \hyperref[regdesc:GPIOENABLEREG]{GPIO\_ENABLE\_REG} is used to control the signal output enable.
+
+    \begin{itemize}
+        \item \hyperref[regdesc:GPIOENABLEREG]{GPIO\_ENABLE\_REG}[\regindex{n}] = 0: output is disabled.
+        \item \hyperref[regdesc:GPIOENABLEREG]{GPIO\_ENABLE\_REG}[\regindex{n}] = 1: output is enabled.
+    \end{itemize}
+    \item \hyperref[fielddesc:GPIOFUNCNOESEL]{GPIO\_FUNC\regindex{n}\_OE\_SEL} = 0: the output enable of the signal is controlled by the peripheral, for example SPIQ\_oe in the column ``Output Enable Signal when \hyperref[fielddesc:GPIOFUNCNOESEL]{GPIO\_FUNC\regindex{n}\_OE\_SEL} = 0" in Table \ref{tab:iomuxgpio-periph-signals-via-hp-gpio-matrix-en}. Note that an enable signal such as SPIQ\_oe can be 1 (1'd1) or 0 (1'd0), depending on the configuration of the corresponding peripheral. If the value in the column ``Output Enable Signal when \hyperref[fielddesc:GPIOFUNCNOESEL]{GPIO\_FUNC\regindex{n}\_OE\_SEL} = 0" is 1'd1, it indicates that the output signal is always enabled by default.
+\end{itemize}
+
+\begin{tiplisting}
+Signals are numbered consecutively, but not all signals are valid. In Table \ref{tab:iomuxgpio-periph-signals-via-hp-gpio-matrix-en}, only a signal with a name in the column ``Input Signal'' or ``Output Signal'' is a valid input or output signal, respectively.
+\end{tiplisting}
+
+\begin{landscape}
+
+\input{\modulefiles/tables/10-IOMUXGPIO-periph-signals-via-hp-gpio-matrix.tex}
+\tableheaderHPSignalEN
+\tablecontentHPSignal
+
+\section{LP Peripheral Signal List}
+\label{sec:iomuxgpio-lp-peripheral-signals}
+
+Table \ref{tab:iomuxgpio-periph-signals-via-lp-gpio-matrix-en} lists all the peripheral input/output signals via LP GPIO matrix.
+
+\hyperref[fielddesc:LPGPIOFUNCNOESEL]{LP\_GPIO\_FUNC\regindex{n}\_OE\_SEL} selects the output-enable source:
+
+\begin{itemize}
+    \item \hyperref[fielddesc:LPGPIOFUNCNOESEL]{LP\_GPIO\_FUNC\regindex{n}\_OE\_SEL} = 1: the corresponding bit \regindex{n} in \hyperref[regdesc:LPGPIOENABLEREG]{LP\_GPIO\_ENABLE\_REG} is used to control the signal output enable.
+    \begin{itemize}
+        \item \hyperref[regdesc:LPGPIOENABLEREG]{LP\_GPIO\_ENABLE\_REG}[\regindex{n}] = 0: output is disabled.
+        \item \hyperref[regdesc:LPGPIOENABLEREG]{LP\_GPIO\_ENABLE\_REG}[\regindex{n}] = 1: output is enabled.
+    \end{itemize}
+    \item \hyperref[fielddesc:LPGPIOFUNCNOESEL]{LP\_GPIO\_FUNC\regindex{n}\_OE\_SEL} = 0: the output enable of the signal is controlled by the peripheral.
+\end{itemize}
+\input{\modulefiles/tables/10-IOMUXGPIO-periph-signals-via-lp-gpio-matrix.tex}
+\tableheaderLPSignalEN
+\tablecontentLPSignal
+
+\end{landscape}
+
+\section{HP IO MUX Function List}
+
+\label{sec:iomuxgpio-hp-iomux-pads}
+Table \ref{tab:iomuxgpio-hp-iomux-pin-functions-en} lists the HP IO MUX functions and the default state of each GPIO pin.
+\begin{landscape}
+{\footnotesize
+\setlength{\tabcolsep}{3pt}
+\input{\modulefiles/tables/10-IOMUXGPIO-hp-iomux-pad-summary.tex}
+\tableheaderHPFunctionsEN
+\tablecontentHPFunctions
+}
+
+\begin{importantlisting}\\
+* In HP IO MUX, unused pins must be configured to GPIO function.
+\end{importantlisting}
+
+\end{landscape}
+
+\normalsize
+\textbf{CNNT Func}
+
+The column ``CNNT Func" lists the CNNT dedicated function of the pin. Such functions are not selected through HP IO MUX, but are enabled through the CNNT dedicated GPIO control path. For details, see Section \ref{sec:iomuxgpio-cnnt-pad-ctrl}.
+
+\textbf{Drive Strength}
+
+The column ``DRV" shows the default drive strength of each pin after reset.
+
+\begin{itemize}
+\item \textbf{0} - Drive current = $\sim$5 mA
+\item \textbf{1} - Drive current = $\sim$10 mA
+\item \textbf{2} - Drive current = $\sim$20 mA
+\item \textbf{3} - Drive current = $\sim$40 mA
+\end{itemize}
+\textbf{Reset}
+
+The column ``Reset" shows the default configuration of each pin after reset.
+
+\begin{itemize}
+\item \textbf{0} - IE = 0 (input disabled)
+\item \textbf{1} - IE = 1 (input enabled)
+\item \textbf{3} - IE = 1, WPU = 1 (input enabled, pull-up resistor enabled)
+\item \textbf{4} - IE = 1, OE = 1 (input enabled, output enabled)
+\item \textbf{1*} - After reset, the pin MTCK is left floating by default, i.e., IE = 1. The pin MTCK is connected to the internal pull-up resistor, i.e., IE = 1, WPU = 1, only when pad JTAG is not disabled and MTCK is in Function 0.
+\item \textbf{3*} - IE = 1, WPU = 0. The USB pull-up of the D$+$ pin (GPIO34) is enabled by default, because the reset value of USB\_SERIAL\_JTAG\_DP\_PULLUP is 1. For details, see the \textbf{Notes} below.
+\end{itemize}
+
+\textbf{Notes}
+
+\begin{itemize}
+\item \textbf{R} - LP pins. Some of them have analog functions, see Table \ref{tab:iomuxgpio-analog-functions-en}.
+\item \textbf{USB} - USB pull-up resistor enabled
+\begin{itemize}
+    \item By default, the USB function is enabled for the USB pins, GPIO33 as D- and GPIO34 as D+. They are used as the D-/D+ of USB Serial/JTAG. USB OTG uses the dedicated USB\_DP/USB\_DM pins and does not go through GPIO33/GPIO34. In this case, whether the pin is pulled up is decided by the USB pull-up, which is controlled by USB\_SERIAL\_JTAG\_DP/DM\_PULLUP. After reset, DP\_PULLUP = 1 and DM\_PULLUP = 0. The resistance of the USB pull-up is controlled by USB\_SERIAL\_JTAG\_PULLUP\_VALUE. For details, see \doclinktrmEN{usbserialjtag} > Chapter \textit{USB Serial/JTAG Controller}.
+    \item When the USB function is disabled, the USB pins are used as regular GPIOs, and the pin's internal weak pull-up and pull-down resistors are disabled by default. They can be configured through IO\_MUX\_GPIO\regindex{n}\_FUN\_WPU and IO\_MUX\_GPIO\regindex{n}\_FUN\_WPD.
+\end{itemize}
+\end{itemize}
+
+\section{LP IO MUX Function List}
+\label{sec:iomuxgpio-lp-iomux-pads}
+Table \ref{tab:iomuxgpio-lp-iomux-pin-functions-en} lists the LP IO MUX functions of each LP GPIO pin. GPIO pins are controlled by HP IO MUX by default, so Table \ref{tab:iomuxgpio-lp-iomux-pin-functions-en} only lists the LP IO MUX functions of the pins.
+\input{\modulefiles/tables/10-IOMUXGPIO-lp-iomux-pad-summary.tex}
+\tableheaderLPFunctionsEN
+\tablecontentLPFunctions
+
+\begin{importantlisting}\\
+    \vspace{-2em}
+    \begin{itemize}
+        \item Hardware flow control of LP\_UART cannot be used together with LP\_I2C.
+        \item In LP IO MUX, unused pins must be configured to LP\_GPIO function.
+        \item Since LP IO MUX functions are configured with LP GPIO registers that use LP GPIO numbering, the table above lists the LP GPIO names.
+    \end{itemize}
+\end{importantlisting}
+
+\section{GPIO Pin Analog Function List}
+\label{sec:iomuxgpio-analog-pins}
+Table \ref{tab:iomuxgpio-analog-functions-en} lists the GPIO pins and their corresponding analog functions.
+\input{\modulefiles/tables/10-IOMUXGPIO-analog-function-summary.tex}
+\tableheaderAnalogFunctionsEN
+\tablecontentAnalogFunctions
+
+
+\section{Event Task Matrix (ETM) Function}
+
+In \chipname{}, GPIO supports the ETM function, that is, the ETM task of GPIO can be triggered by the ETM event of any peripheral, or the ETM task of any peripheral can be triggered by the ETM event of GPIO. For more details about ETM, please refer to Chapter \ref{mod:evntaskmatrix} \textit{\nameref{mod:evntaskmatrix}}. Only ETM tasks and ETM events related to GPIO are introduced here.
+
+The GPIO ETM provides eight task channels \regindex{x} (0$\sim$7). The ETM tasks that each task channel can receive are:
+
+\begin{itemize}
+    \item GPIO\_TASK\_CH\regindex{x}\_SET: GPIO goes high when triggered.
+    \item GPIO\_TASK\_CH\regindex{x}\_CLEAR: GPIO goes low when triggered.
+    \item GPIO\_TASK\_CH\regindex{x}\_TOGGLE: GPIO toggles level when triggered.
+\end{itemize}
+
+Below is an example of configuring task channel \regindex{x} to control GPIO\regindex{y}:
+
+\begin{itemize}
+    \item Configure \hyperref[fielddesc:IOMUXGPIONMCUSEL]{IO\_MUX\_GPIO\regindex{y}\_MCU\_SEL} to 1, so that GPIO\regindex{y} selects Function 1 listed in Table \ref{tab:iomuxgpio-hp-iomux-pin-functions-en}.
+    \item Configure \hyperref[regdesc:GPIOENABLEREG]{GPIO\_ENABLE\_REG[\regindex{y}]} to 1.
+    \item Configure \hyperref[fielddesc:GPIOEXTETMTASKGPIONSEL]{GPIO\_EXT\_ETM\_TASK\_GPIO\regindex{y}\_SEL} to \regindex{x}.
+    \item Set \hyperref[fielddesc:GPIOEXTETMTASKGPIONEN]{GPIO\_EXT\_ETM\_TASK\_GPIO\regindex{y}\_EN}, to enable GPIO\regindex{y} to be controlled by task channel \regindex{x}.
+\end{itemize}
+
+\begin{tiplisting}
+\vspace{-2em}
+\begin{itemize}
+\item One task channel can be selected by one or more GPIOs.
+
+\item If two or three of the signals of the task channel \regindex{x} selected by GPIO\regindex{y} (GPIO\_TASK\_CH\regindex{x}\_SET, GPIO\_TASK\_CH\regindex{x}\\\_CLEAR, and GPIO\_TASK\_CH\regindex{x}\_TOGGLE) are valid at the same time, then GPIO\_TASK\_CH\regindex{x}\_SET has the highest priority, GPIO\_TASK\_CH\regindex{x}\_CLEAR takes the second higher priority, and GPIO\_TASK\_CH\regindex{x}\_TOGGLE has the lowest priority.
+
+\item When GPIO\regindex{y} is controlled by an ETM task channel, hardware may change the values of \hyperref[regdesc:GPIOOUTREG]{GPIO\_OUT\_REG}, \\\hyperref[fielddesc:GPIOFUNCNOUTINVSEL]{GPIO\_FUNC\regindex{n}\_OUT\_INV\_SEL}, and \hyperref[fielddesc:GPIOFUNCNOUTSEL]{GPIO\_FUNC\regindex{n}\_OUT\_SEL}. Reconfigure them after you stop using that channel.
+\end{itemize}
+\end{tiplisting}
+
+GPIO has eight event channels. The ETM events that each event channel can generate are:
+
+\begin{itemize}
+    \item GPIO\_EVT\_CH\regindex{x}\_RISE\_EDGE: indicates that the output signal of the corresponding GPIO Filter (see Figure \ref{fig:iomuxgpio-overview-detail}) has a rising edge.
+    \item GPIO\_EVT\_CH\regindex{x}\_FALL\_EDGE: indicates that the output signal of the corresponding GPIO Filter (see Figure \ref{fig:iomuxgpio-overview-detail}) has a falling edge.
+    \item GPIO\_EVT\_CH\regindex{x}\_ANY\_EDGE: indicates that the output signal of the corresponding GPIO Filter (see Figure \ref{fig:iomuxgpio-overview-detail}) toggles.
+\end{itemize}
+
+The specific configuration of the event channels is as follows:
+
+\begin{itemize}
+    \item Set \hyperref[fielddesc:GPIOEXTETMCHNEVENTEN]{GPIO\_EXT\_ETM\_CH\regindex{x}\_EVENT\_EN} to enable event channel \regindex{x} (0$\sim$7).
+    \item Configure \hyperref[fielddesc:GPIOEXTETMCHNEVENTSEL]{GPIO\_EXT\_ETM\_CH\regindex{x}\_EVENT\_SEL} to \regindex{y} (0$\sim$25, 33$\sim$40, 42$\sim$61), i.e., select one from the 54 GPIOs.
+\end{itemize}
+
+\begin{tiplisting}
+ One GPIO can be selected by one or more event channels.
+\end{tiplisting}
+
+The ETM events of GPIO can be used to trigger the ETM tasks of GPIO. For example, event channel 0 selects GPIO0, GPIO1 selects task channel 0, and the GPIO\_EVT\_CH\regindex{0}\_RISE\_EDGE event is used to trigger the GPIO\_TASK\_CH\regindex{0}\_TOGGLE task. When a square wave signal is input to the chip through GPIO0, the chip outputs a square wave signal with a frequency divided by 2 through GPIO1.
+
+\section{Interrupts}
+
+The HP IO MUX and HP GPIO matrix of \chipname{} can generate the following interrupt signals and send them to the \hyperref[mod:intmtrx]{Interrupt Matrix}.
+
+    \begin{itemize}
+        \item GPIO\_INT\_0
+        \item GPIO\_INT\_1
+        \item GPIO\_INT\_2
+        \item GPIO\_INT\_3
+    \end{itemize}
+
+ HP IO MUX and HP GPIO matrix have multiple interrupt sources that can generate the above interrupt signals. The interrupt of each GPIO pin can be routed to one or more of the four interrupt signals GPIO\_INT\_0 $\sim$ GPIO\_INT\_3 through \hyperref[fielddesc:GPIOPINNINTENA]{GPIO\_PIN\regindex{n}\_INT\_ENA}.
+ Table \ref{tab:iomuxgpio-hp-int-sources} lists the internal interrupt sources of HP IO MUX and HP GPIO matrix and their trigger conditions.
+\begin{longtable}{ | L{3.0cm} | L{9.5cm} | L{4.2cm} | }
+\caption{HP IO MUX and HP GPIO Matrix's Internal Interrupt Sources} \label{tab:iomuxgpio-hp-int-sources}
+\\ \hline
+\rowcolor{lightgray}
+\textbf{Internal Interrupt Source} & \textbf{Trigger Condition}  &  \textbf{Interrupt Signal}\\ \hline
+GPIO\_REG\_INTR  & \hyperref[fielddesc:GPIOSTATUSINTERRUPT]{GPIO\_STATUS\_INTERRUPT}[\regindex{n}]/\hyperref[fielddesc:GPIOSTATUS1INTERRUPT]{GPIO\_STATUS1\_INTERRUPT}[\regindex{n}]\newline \&\hyperref[fielddesc:GPIOPINNINTENA]{GPIO\_PIN\regindex{n}\_INT\_ENA} &  GPIO\_INT\_0$\sim$GPIO\_INT\_3  \\ \hline
+\end{longtable}
+
+The LP IO MUX and LP GPIO matrix of \chipname{} can generate the following interrupt signal, which is sent to the LP\_CORE and also to the interrupt matrix of the HP system.
+
+    \begin{itemize}
+        \item LP\_GPIO\_INTR
+    \end{itemize}
+Table \ref{tab:iomuxgpio-lp-int-sources} lists the internal interrupt source of LP IO MUX and LP GPIO matrix and its trigger condition.
+\begin{longtable}{ | L{4.5cm} | L{7cm} | L{4cm} | }
+\caption{LP IO MUX and LP GPIO Matrix's Internal Interrupt Sources} \label{tab:iomuxgpio-lp-int-sources}
+\\ \hline
+\rowcolor{lightgray}
+\textbf{Internal Interrupt Source} & \textbf{Trigger Condition}  &  \textbf{Interrupt Signal}\\ \hline
+LP\_GPIO\_REG\_INTR  & \hyperref[fielddesc:LPGPIOSTATUSINTERRUPT]{LP\_GPIO\_STATUS\_INTERRUPT}[\regindex{n}] &  LP\_GPIO\_INTR  \\ \hline
+\end{longtable}
+
+\hypertarget{iomuxgpio-reg-summ}{}
+\section{Register Summary}
+\subsection{HP GPIO Matrix Register Summary}
+\label{sec:iomuxgpio-hp-gpio-reg-summ}
+The addresses in this section are relative to HP GPIO matrix base address provided in Table \ref{tab:sysmem-base-address} in Chapter \ref{mod:sysmem} \textit{\nameref{mod:sysmem}}.
+
+The abbreviations given in Column \textbf{Access} are explained in Section \hyperref[glossary-access-types]{\textit{Access Types for Registers}}.
+
+\subfile{\modulefiles/10-IOMUXGPIO-gpio_reg_summ__EN}
+
+\subsection{HP IO MUX Register Summary}
+The addresses in this section are relative to HP IO MUX base address provided in Table \ref{tab:sysmem-base-address} in Chapter \ref{mod:sysmem} \textit{\nameref{mod:sysmem}}.
+
+The abbreviations given in Column \textbf{Access} are explained in Section \hyperref[glossary-access-types]{\textit{Access Types for Registers}}.
+
+\subfile{\modulefiles/10-IOMUXGPIO-io_mux_reg_summ__EN}
+
+\subsection{GPIO EXT Register Summary}
+GPIO EXT registers consist of SDM registers, Glitch Filter registers, and ETM registers.
+
+The addresses in this section are relative to GPIO EXT base address provided in Table \ref{tab:sysmem-base-address} in Chapter \ref{mod:sysmem} \textit{\nameref{mod:sysmem}}.
+
+The abbreviations given in Column \textbf{Access} are explained in Section \hyperref[glossary-access-types]{\textit{Access Types for Registers}}.
+
+\subfile{\modulefiles/10-IOMUXGPIO-gpio_ext_reg_summ__EN}
+
+\subsection{LP GPIO Matrix Register Summary}
+\label{sec:iomuxgpio-lp-gpio-reg-summ}
+
+The addresses in this section are relative to LP GPIO matrix base address provided in Table \ref{tab:sysmem-base-address} in Chapter \ref{mod:sysmem} \textit{\nameref{mod:sysmem}}.
+
+The abbreviations given in Column \textbf{Access} are explained in Section \hyperref[glossary-access-types]{\textit{Access Types for Registers}}.
+
+\subfile{\modulefiles/10-IOMUXGPIO-lp_gpio_reg_summ__EN}
+
+\subsection{LP IO MUX Register Summary}
+\label{sec:iomuxgpio-lp-iomux-reg-summ}
+
+The addresses in this section are relative to LP IO MUX base address provided in Table \ref{tab:sysmem-base-address} in Chapter \ref{mod:sysmem} \textit{\nameref{mod:sysmem}}.
+
+The abbreviations given in Column \textbf{Access} are explained in Section \hyperref[glossary-access-types]{\textit{Access Types for Registers}}.
+
+\subfile{\modulefiles/10-IOMUXGPIO-lp_io_mux_reg_summ__EN}
+
+\subsection{CNNT IO MUX Register Summary}
+\label{sec:iomuxgpio-cnnt-iomux-reg-summ}
+The addresses in this section are relative to CNNT IO MUX base address provided in Table \ref{tab:sysmem-base-address} in Chapter \ref{mod:sysmem} \textit{\nameref{mod:sysmem}}.
+
+The abbreviations given in Column \textbf{Access} are explained in Section \hyperref[glossary-access-types]{\textit{Access Types for Registers}}.
+
+
+\subfile{\modulefiles/10-IOMUXGPIO-cnnt_io_mux_reg_summ__EN}
+
+\section{Registers}
+
+\subsection{HP GPIO Matrix Registers}
+The addresses in this section are relative to HP GPIO matrix base address provided in Table \ref{tab:sysmem-base-address} in Chapter \ref{mod:sysmem} \textit{\nameref{mod:sysmem}}.
+
+For how to program reserved fields, please refer to Section \hyperref[programming-reserved-field]{\textit{Programming Reserved Register Field}}.
+
+\subfile{\modulefiles/10-IOMUXGPIO-gpio_reg__EN}
+
+\subsection{HP IO MUX Registers}
+The addresses in this section are relative to HP IO MUX base address provided in Table \ref{tab:sysmem-base-address} in Chapter \ref{mod:sysmem} \textit{\nameref{mod:sysmem}}.
+
+For how to program reserved fields, please refer to Section \hyperref[programming-reserved-field]{\textit{Programming Reserved Register Field}}.
+
+\subfile{\modulefiles/10-IOMUXGPIO-io_mux_reg__EN}
+
+\subsection{GPIO EXT Registers}
+
+The addresses in this section are relative to GPIO EXT base address provided in Table \ref{tab:sysmem-base-address} in Chapter \ref{mod:sysmem} \textit{\nameref{mod:sysmem}}.
+
+For how to program reserved fields, please refer to Section \hyperref[programming-reserved-field]{\textit{Programming Reserved Register Field}}.
+
+\subfile{\modulefiles/10-IOMUXGPIO-gpio_ext_reg__EN}
+
+\subsection{LP GPIO Matrix Registers}
+The addresses in this section are relative to LP GPIO matrix base address provided in Table \ref{tab:sysmem-base-address} in Chapter \ref{mod:sysmem} \textit{\nameref{mod:sysmem}}.
+
+For how to program reserved fields, please refer to Section \hyperref[programming-reserved-field]{\textit{Programming Reserved Register Field}}.
+
+\subfile{\modulefiles/10-IOMUXGPIO-lp_gpio_reg__EN}
+
+\subsection{LP IO MUX Registers}
+The addresses in this section are relative to LP IO MUX base address provided in Table \ref{tab:sysmem-base-address} in Chapter \ref{mod:sysmem} \textit{\nameref{mod:sysmem}}.
+
+For how to program reserved fields, please refer to Section \hyperref[programming-reserved-field]{\textit{Programming Reserved Register Field}}.
+
+\subfile{\modulefiles/10-IOMUXGPIO-lp_io_mux_reg__EN}
+
+\subsection{CNNT IO MUX Registers}
+The addresses in this section are relative to CNNT IO MUX base address provided in Table \ref{tab:sysmem-base-address} in Chapter \ref{mod:sysmem} \textit{\nameref{mod:sysmem}}.
+
+For how to program reserved fields, please refer to Section \hyperref[programming-reserved-field]{\textit{Programming Reserved Register Field}}.
+
+\subfile{\modulefiles/10-IOMUXGPIO-cnnt_io_mux_reg__EN}
+
+\end{document}
