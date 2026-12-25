@@ -1,0 +1,511 @@
+\newif\ifglobal
+
+%%%%%%%%%%%%%%%%%%%%%%%
+%%% Compile to view %%%
+%%%%%%%%%%%%%%%%%%%%%%%
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%%% Readme:                                     %%%
+%%% https://www.overleaf.com/read/bwdjvfjksvjy/ %%%
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+% >>> M?: marks a module setting number or important notice
+
+% >>> M4: Set {./relative-path} to external files for this module <<<
+\def \modulefiles {./60-DAC}
+% To add an external file, use:
+% (Replace '---' with actual filename)
+% '\input{\modulefiles/tables/---.tex}' for tables
+% '\includegraphics{\modulefiles/figures/---}' for figures
+% '\subfile{\modulefiles/---}' for register files
+
+% >>> M1: This module is in global project? <<<
+% 'YES' - uncomment; 'NO' - comment out
+\globaltrue
+
+\ifglobal
+    \documentclass[main\_\_EN.tex]{subfiles}
+
+\else
+    \documentclass[openany, 10pt]{book}
+
+    % >>> M2: In ./00-shared/preamble-trm-module, also find
+    %         settings for visibility of todo notes, watermark <<<
+    \usepackage{preamble-trm-module}
+
+    % >>> M3: Temporary labels in English,
+    %         you can add your own labels there <<<
+    \myexternaldocument{./00-shared/temp-labels-en}
+
+\fi %\ifglobal
+
+\setcounter{secnumdepth}{4}
+
+% >>> M5: If this module needs any updates in
+% './00-shared/preamble-trm-module.sty'
+% (include additional package, etc.), contact your module PM
+% or create the file './00-shared/changelog.tex' make the
+% necessary updates yourself and document them in this file <<<
+
+% Make text left-aligned and allow latex to break pages naturally, comment out for full justification
+\raggedright
+\raggedbottom
+
+\begin{document}
+
+% Sets language into which pre-defined bits of text are translated
+\selectlanguage{english}
+\setenglishformatting
+
+% Do not delete this block
+\ifglobal
+% Add the following front matter if
+% this module is outside of global project
+\else
+    \InputIfFileExists{readme}{}{}
+    \clearpage
+    \listoftodos
+    \listofdonetodos
+    \tableofcontents
+    %\listoftables
+    %\listoffigures
+\fi
+
+%%%%%%%%%%%%%%%%%%%%%%%%%
+%%% TRM Module Begins %%%
+%%%%%%%%%%%%%%%%%%%%%%%%%
+
+%%%%%%%%%%%%%%%%%%%
+%%% Module Name %%%
+%%%%%%%%%%%%%%%%%%%
+
+\hypertarget{dac}{}
+\chapter{DAC Controller (DAC)}
+\label{mod:dac}
+
+%%%%%%%%%%%%%%%%
+%%% Overview %%%
+%%%%%%%%%%%%%%%%
+
+\section{Overview}
+\label{sec:dac-overview}
+
+\chipname{} integrates a two-channel Digital-to-Analog Converter (DAC) controller that drives two on-chip DAC analog pads (PAD0 and PAD1). Each pad can be independently configured to operate either in 12-bit low-speed (LS) mode or in 10-bit high-speed (HS) mode, and each pad can select its data source from one of the two internal output paths:
+
+\begin{itemize}
+    \item \textbf{GDMA path:} Receives the GDMA data stream and outputs the lower 12 bits to the analog pads. A configurable timer paces the output sample rate, and Alternate mode allows the two pads to share the same data stream in a ping-pong fashion.
+    \item \textbf{Sintx (Sine Transmit) path:} Generates a sine waveform internally using a phase accumulator that addresses an on-chip sine data look-up table (LUT). The output amplitude, DC offset, polarity, and frequency are software-configurable, making the path useful for tone generation, calibration stimuli, or test patterns when no external data source is available.
+\end{itemize}
+
+
+The DAC controller is typically used to:
+
+\begin{itemize}
+    \item Generate analog audio, voice prompts, or arbitrary waveforms from samples stored in system memory and delivered through GDMA.
+    \item Generate single-tone or fixed DC signals using the on-chip sine LUT, without occupying CPU or GDMA bandwidth.
+    \item Drive low-power analog peripherals through a periodic SAMPLE/HOLD/REFRESH cycle that minimizes analog buffer activity when the output level is steady.
+\end{itemize}
+
+%%%%%%%%%%%%%%%%%%%
+%%% Terminology %%%
+%%%%%%%%%%%%%%%%%%%
+
+\section{Terminology}
+\label{sec:dac-term}
+
+To better illustrate the functionality of the DAC controller, the following terms are used in this chapter.
+
+\begin{longtable}[c]{ R{4cm} p{12.5cm} }
+    \textbf{PAD0/PAD1} & The two analog output pads of the DAC. Each pad has its own analog block, calibration result, SAMPLE/HOLD control, and data path selection.\\
+    \textbf{LS mode} & Low-speed mode. The pad outputs a full 12-bit code on every functional clock edge.\\
+    \textbf{HS mode} & High-speed mode. The pad outputs a 10-bit code; the upper two bits of the 12-bit datapath are zero and the data is treated as signed when DC offsetting and saturation are applied.\\
+    \textbf{GDMA path} & Full name: General Direct Memory Access. It can take over transferring the data stream to the DAC module while software is running.\\
+    \textbf{LUT} & Short for look-up table.\\
+    \textbf{Sintx path} & Sintx is short for Sine Transmit. The Sintx path is the internal sine-wave generation datapath that generates a tone using a phase accumulator and a sine LUT. Also called the ``sine LUT path''.\\
+    \textbf{SAMPLE/HOLD/REFRESH} & Three operating phases of the analog buffer when the DAC pad operates in SAMPLE-HOLD mode. ``SAMPLE'' charges the hold capacitor to the new code; ``HOLD'' keeps the buffer off while the analog output settles; and ``REFRESH'' periodically re-samples to compensate for leakage.\\
+    \textbf{\regindex{n}} & The pad, register and signal index used throughout this chapter. \\
+    & Valid values: \regindex{n} = 0 corresponds to PAD0 and its related registers and signals; \regindex{n} = 1 corresponds to PAD1 and its related registers and signals. \\
+    \textbf{calibration (CALI)} & On-chip self-trim of the DAC analog buffer. Software triggers calibration through \hyperref[fielddesc:DACDCALLSPADN]{DAC\_DCAL\_LS\_PAD\_\regindex{n}}. The analog block reports and sends  the result to \hyperref[fielddesc:DACCALIRESULTPADN]{DAC\_CALI\_RESULT\_PAD\_\regindex{n}}. For detailed procedures, please see Section \ref{sec:cali-procedures} \textit{\nameref{sec:cali-procedures}}. \\
+    \textbf{Alternate (ALTER) mode} & A GDMA mode in which consecutive 12-bit samples are routed alternately to PAD0 and PAD1. Each pad is updated at half the sample rate of the GDMA stream.\\
+\end{longtable}
+
+
+%%%%%%%%%%%%%%%%%%%%
+%%% Feature List %%%
+%%%%%%%%%%%%%%%%%%%%
+
+\section{Feature List}
+\label{sec:dac-features}
+
+The DAC controller provides the following features:
+
+\begin{itemize}
+    \item Two independent analog output pads (PAD0, PAD1)
+    \item Two selectable per-pad output speeds:
+    \begin{itemize}
+        \item 12-bit LS mode
+        \item 10-bit HS mode
+    \end{itemize}
+    \item Programmable analog-side controls per pad: power-down (XPD), buffer enable (DBUF), calibration trigger (DCAL), SAMPLE-HOLD mode enable (DSAMP), ADC MUX enable (EN\_ADC\_MUX)
+    \item GDMA path:
+    \begin{itemize}
+        \item 24-bit programmable timer that paces the output sample rate (\hyperref[fielddesc:DACGDMATIMERTARGET]{DAC\_GDMA\_TIMER\_TARGET})
+        \item Alternate mode (\hyperref[fielddesc:DACGDMAALTERMODE]{DAC\_GDMA\_ALTER\_MODE}), in which the data stream alternately drives PAD0 and PAD1
+    \end{itemize}
+    \item Sintx path:
+    \begin{itemize}
+        \item 16-bit phase accumulator with a 16-bit programmable frequency step (\hyperref[fielddesc:DACSWFSTEP]{DAC\_SW\_FSTEP})
+        \item 256-entry sine LUTs in both 10-bit and 12-bit width; the active LUT follows the per-pad HS/LS mode selection
+        \item 24-bit programmable Sintx timer that paces the LUT update rate (\hyperref[fielddesc:DACSINTXTIMERTARGET]{DAC\_SINTX\_TIMER\_TARGET})
+        \item Per-pad output scaling: right-shift 0, 1, 2, or 3 bits (\hyperref[fielddesc:DACSCALEN]{DAC\_SCALE\_\regindex{n}})
+        \item Per-pad 12-bit DC offset (\hyperref[fielddesc:DACDCN]{DAC\_DC\_\regindex{n}}) added with saturation to the sine LUT output data. 
+        \item Per-pad output inversion (\hyperref[fielddesc:DACINVN]{DAC\_INV\_\regindex{n}}): full-output inversion or most-significant-bit inversion
+        \item Software tone enable (\hyperref[fielddesc:DACSWTONE]{DAC\_SW\_TONE}) to start/stop the sine generator
+    \end{itemize}
+    \item SAMPLE-HOLD mode per pad:
+    \begin{itemize}
+        \item 4-state FSM (IDLE/SAMPLE/HOLD/REFRESH) running on the divided DAC clock
+        \item Three independent 16-bit wait counters per pad, one for each phase: SAMPLE, HOLD, REFRESH
+        \item Automatic transition back to SAMPLE when the input code changes
+    \end{itemize}
+    \item Programmable functional-clock divider with a 16-bit divisor for fine-grained DAC clock generation 
+    \item One interrupt source: \hyperref[int:DACGDMAEMPTYINT]{DAC\_GDMA\_EMPTY\_INT}, asserted when the GDMA stream underflows during an active transfer
+\end{itemize}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%%% Architectural Overview %%%
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\section{Architectural Overview}
+\label{sec:dac-arch-overview}
+
+
+Figure \ref{fig:dac-arch} \textit{\nameref{fig:dac-arch}} shows the major functional blocks of the DAC controller and how they are connected. For HS mode, an 80~$\Omega$ resistor should be connected to the corresponding DAC PAD\_OUT pin, while for LS mode, the load capacitance connected externally to the DAC PAD\_OUT pin should be at most 50 pF. 
+
+
+\begin{figure}[H]
+    \includegraphics[width=0.8\linewidth]{\modulefiles/figures/dac-Top level structure.pdf}
+    \centering
+    \caption{DAC Controller Top-Level Architecture}
+    \label{fig:dac-arch}
+\end{figure}
+
+
+The DAC controller is composed of the following functional blocks:
+
+
+\begin{itemize}
+    \item \textbf{Clock divider:} Divides the high-speed DAC source clock \texttt{DAC\_HS\_CLK} into the lower-speed functional clock \texttt{clk\_ls\_pad\_0/1}
+    \item \textbf{GDMA interface block:} Collects data from GDMA interface inputs and contains the logic for Alternate mode.
+    \item \textbf{Sintx generator:} Implements the Sintx path and the software configuration path.\\
+\end{itemize}
+
+The two output pads are independent: their data-source selection (\hyperref[fielddesc:DACPADNDATASEL]{DAC\_PAD\_\regindex{n}\_DATA\_SEL}), HS/LS mode, scaling, inversion, DC offset, SAMPLE-HOLD timers, and analog-side controls can all be programmed separately. The only shared resources are the GDMA timer (which feeds both pads when Alternate mode is engaged) and the Sintx timer. 
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%%% Functional Description %%%
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\section{Functional Description}
+\label{sec:dac-func-descr}
+
+\subsection{Output Path Selection}
+
+For each pad, the final 12-bit output sent to the analog block is selected by \hyperref[fielddesc:DACPADNDATASEL]{DAC\_PAD\_\regindex{n}\_DATA\_SEL}:
+
+\begin{itemize}
+    \item \hyperref[fielddesc:DACPADNDATASEL]{DAC\_PAD\_\regindex{n}\_DATA\_SEL} = 1: the pad outputs samples from the GDMA path.\\
+    \item \hyperref[fielddesc:DACPADNDATASEL]{DAC\_PAD\_\regindex{n}\_DATA\_SEL} = 0: the pad outputs samples from the Sintx path.
+\end{itemize}
+
+The 12-bit data sent to the pad is interpreted differently depending on \hyperref[fielddesc:DACHSMODEPADN]{DAC\_HS\_MODE\_PAD\_\regindex{n}}:
+
+\begin{itemize}
+    \item \hyperref[fielddesc:DACHSMODEPADN]{DAC\_HS\_MODE\_PAD\_\regindex{n}} = 0 (LS, 12-bit): all 12 bits are forwarded as-is to the analog pad.
+    \item \hyperref[fielddesc:DACHSMODEPADN]{DAC\_HS\_MODE\_PAD\_\regindex{n}} = 1 (HS, 10-bit): the lower 10 bits drive the analog pad. In the Sintx path, the 10-bit LUT is selected, and the 12-bit datapath is sign-extended from bit 9 so that DC offsetting and saturation behave correctly.
+\end{itemize}
+
+\subsection{GDMA Path}
+
+
+The GDMA path turns a stream of 16-bit samples delivered over the GDMA interface into 12-bit codes presented to the two analog pads.
+
+
+\subsubsection{GDMA Output Path Frequency Control}
+\label{sec:dac-gdma-freq}
+
+
+When \hyperref[fielddesc:DACGDMATIMEREN]{DAC\_GDMA\_TIMER\_EN} = 1, the GDMA data update rate depends on the setting of \hyperref[fielddesc:DACGDMATIMERTARGET]{DAC\_GDMA\_TIMER\_TARGET}. The output frequency is calculated as follows:
+
+\[
+    f_{\text{trig}} \;=\; \frac{f_{\text{DAC\_HS\_CLK}}}{\hyperref[fielddesc:DACGDMATIMERTARGET]{DAC\_GDMA\_TIMER\_TARGET}}
+\]
+
+If \hyperref[fielddesc:DACGDMATIMERTARGET]{DAC\_GDMA\_TIMER\_TARGET} is set to 0 or 1, the output frequency is:
+
+\[
+    f_{\text{trig}} \;=\; f_{\text{DAC\_HS\_CLK}}
+\]
+
+
+
+When \hyperref[fielddesc:DACGDMATIMEREN]{DAC\_GDMA\_TIMER\_EN} = 0, the GDMA path stops reading samples.
+
+
+\subsubsection{Alternate Mode}
+
+When \hyperref[fielddesc:DACGDMAALTERMODE]{DAC\_GDMA\_ALTER\_MODE} = 1, the GDMA path routes consecutive samples alternately to PAD0 and PAD1.
+
+When \hyperref[fielddesc:DACGDMAALTERMODE]{DAC\_GDMA\_ALTER\_MODE} = 0 (default), the same sample is broadcast to both pads.
+
+
+For Alternate mode to take effect at the analog pad, both \hyperref[fielddesc:DACPADNDATASEL]{DAC\_PAD\_0\_DATA\_SEL} and \hyperref[fielddesc:DACPADNDATASEL]{DAC\_PAD\_1\_DATA\_SEL} must be set to 1 (GDMA source).
+
+\subsection{Sintx and Software Path}
+
+The Sintx path generates a periodic waveform internally without any GDMA traffic. It runs on the DAC functional clock and consists of a phase accumulator, a sine LUT, and a per-pad post-processing chain.
+
+To output a software-configured value directly, set \hyperref[fielddesc:DACSWTONE]{DAC\_SW\_TONE} to 0. The DAC then outputs the value of \hyperref[fielddesc:DACDCN]{DAC\_DC\_\regindex{n}}. Scaling and polarity inversion still apply.
+
+\subsubsection{Phase Accumulator and LUT}
+
+When \hyperref[fielddesc:DACSWTONE]{DAC\_SW\_TONE} is cleared, the accumulator and the post-processing pipeline are reset to zero.
+
+When \hyperref[fielddesc:DACSWTONE]{DAC\_SW\_TONE} is set, for each pad, \hyperref[fielddesc:DACHSMODEPADN]{DAC\_HS\_MODE\_PAD\_\regindex{n}} selects the 10-bit LUT in HS mode or the 12-bit LUT in LS mode. The Sintx trigger is generated by an independent built-in timer programmed via \hyperref[fielddesc:DACSINTXTIMEREN]{DAC\_SINTX\_TIMER\_EN} and \hyperref[fielddesc:DACSINTXTIMERTARGET]{DAC\_SINTX\_TIMER\_TARGET}. The output frequency seen at the pad is:
+
+\[
+    f_{\text{out}} \;=\; \frac{f_{\text{DAC\_HS\_CLK}}}{\hyperref[fielddesc:DACSINTXTIMERTARGET]{DAC\_SINTX\_TIMER\_TARGET}} \cdot \frac{\hyperref[fielddesc:DACSWFSTEP]{DAC\_SW\_FSTEP}}{2^{16}}
+\]
+
+If \hyperref[fielddesc:DACSINTXTIMERTARGET]{DAC\_SINTX\_TIMER\_TARGET} is set to 0 or 1,
+
+\[
+    f_{\text{out}} \;=\; f_{\text{DAC\_HS\_CLK}} \cdot \frac{\hyperref[fielddesc:DACSWFSTEP]{DAC\_SW\_FSTEP}}{2^{16}}
+\]
+
+
+\subsubsection{Per-Pad Post-Processing}
+
+Each pad independently applies the following post-processing operations to the LUT output:
+
+\begin{enumerate}
+    \item \textbf{Scaling.} \hyperref[fielddesc:DACSCALEN]{DAC\_SCALE\_\regindex{n}} right-shifts the LUT output by 0, 1, 2, or 3 bits, dividing the amplitude by 1, 2, 4, or 8 respectively.
+    \item \textbf{DC offset and saturation.} \hyperref[fielddesc:DACDCN]{DAC\_DC\_\regindex{n}} (12-bit) is added to the scaled sample. In LS mode, a 13-bit result saturates to \texttt{0xFFF}; in HS mode (10-bit output width), an 11-bit result saturates to \texttt{0x3FF}.
+    \item \textbf{Polarity.} \hyperref[fielddesc:DACINVN]{DAC\_INV\_\regindex{n}} = 0 applies no inversion; 1 bitwise-inverts the entire output; 2 inverts only the most-significant bit; and 3 is not recommended for users. In HS mode, value 2 inverts bit 9 of the 10-bit output. 
+\end{enumerate}
+
+The post-processed code is finally registered on the next Sintx trigger edge and presented to the pad-output multiplexer.
+
+\subsection{SAMPLE-HOLD Mode}
+
+Setting \hyperref[fielddesc:DACDSAMPLSPADN]{DAC\_DSAMP\_LS\_PAD\_\regindex{n}} = 1 enables SAMPLE-HOLD mode for the DAC analog buffer, reducing static current draw. When operating in this mode, a capacitor (recommended value: 100 nF) should be connected to the PAD\_OUT pin of the DAC pad. SAMPLE-HOLD mode has four states:\\
+
+
+\begin{itemize}
+    \item \textbf{IDLE} The DAC does not drive the analog buffer until \hyperref[fielddesc:DACDSAMPLSPADN]{DAC\_DSAMP\_LS\_PAD\_\regindex{n}} is set to 1.
+    \item \textbf{SAMPLE} Hardware overrides the software setting of \hyperref[fielddesc:DACONLSPADN]{DAC\_ON\_LS\_PAD\_\regindex{n}} and forces it to 1. The output voltage level will be driven to the desired level. The wait counter increments until it reaches \hyperref[fielddesc:DACWAITTARGETSAMPLEPADN]{DAC\_WAIT\_TARGET\_SAMPLE\_PAD\_\regindex{n}}, at which point the FSM enters HOLD. If the input code changes during SAMPLE, the wait counter restarts from 0.
+    \item \textbf{HOLD} Hardware overrides the software setting of \hyperref[fielddesc:DACONLSPADN]{DAC\_ON\_LS\_PAD\_\regindex{n}} and forces it to 0. The DAC does not drive the analog buffer. The capacitor connected to the PAD\_OUT pin maintains the output voltage. The wait counter increments until it reaches \hyperref[fielddesc:DACWAITTARGETHOLDPADN]{DAC\_WAIT\_TARGET\_HOLD\_PAD\_\regindex{n}}, at which point the FSM enters REFRESH. If the input code changes during HOLD, the FSM returns to SAMPLE to track the new value.
+    \item \textbf{REFRESH} Hardware overrides the software setting of \hyperref[fielddesc:DACONLSPADN]{DAC\_ON\_LS\_PAD\_\regindex{n}} and forces it back to 1 to recharge the external capacitor. The wait counter increments until it reaches \hyperref[fielddesc:DACWAITTARGETREFRESHPADN]{DAC\_WAIT\_TARGET\_REFRESH\_PAD\_\regindex{n}}, at which point the FSM returns to HOLD.
+\end{itemize}
+
+\subsection{Calibration}
+\label{sec:cali-procedures}
+
+Each pad supports an analog self-trim sequence:
+
+
+\begin{enumerate}
+    \item Software writes 1 to \hyperref[fielddesc:DACDBUFLSPADN]{DAC\_DBUF\_LS\_PAD\_\regindex{n}} to power on the buffer.
+    \item Software writes 1 to \hyperref[fielddesc:DACXPDPADN]{DAC\_XPD\_PAD\_\regindex{n}} to power on the DAC pad.
+    \item Software writes 1 to \hyperref[fielddesc:DACDCALLSPADN]{DAC\_DCAL\_LS\_PAD\_\regindex{n}} to start calibration.
+    \item Software sets \hyperref[fielddesc:DACDCN]{DAC\_DC\_\regindex{n}} to 2048.
+    \item Set the variable Bias to 32.
+    \item Software starts a loop:
+    \subitem Wait for 100~\textmu s. Record the previous \hyperref[fielddesc:DACCALIOUTPADN]{DAC\_CALI\_OUT\_PAD\_\regindex{n}} value in the local variable Cali\_old\_\regindex{n}, and then read the current value.
+    \subitem On the first loop iteration, set Cali\_old\_\regindex{n} to the current \hyperref[fielddesc:DACCALIOUTPADN]{DAC\_CALI\_OUT\_PAD\_\regindex{n}} value.
+    \subitem If Cali\_old\_\regindex{n} != \hyperref[fielddesc:DACCALIOUTPADN]{DAC\_CALI\_OUT\_PAD\_\regindex{n}}, update Bias = Bias/2.
+    \subitem If \hyperref[fielddesc:DACCALIOUTPADN]{DAC\_CALI\_OUT\_PAD\_\regindex{n}} = 1, add Bias to \hyperref[fielddesc:DACDCN]{DAC\_DC\_\regindex{n}}.
+    \subitem If \hyperref[fielddesc:DACCALIOUTPADN]{DAC\_CALI\_OUT\_PAD\_\regindex{n}} = 0, subtract Bias from \hyperref[fielddesc:DACDCN]{DAC\_DC\_\regindex{n}}.
+    \item After the loop, software stores the calibration result in \hyperref[fielddesc:DACCALIRESULTPADN]{DAC\_CALI\_RESULT\_PAD\_\regindex{n}}. Software can use this result as a bias when subsequently configuring \hyperref[fielddesc:DACDCN]{DAC\_DC\_\regindex{n}}.
+    \item Software clears \hyperref[fielddesc:DACDCALLSPADN]{DAC\_DCAL\_LS\_PAD\_\regindex{n}} when calibration is finished.
+\end{enumerate}
+
+
+\subsection{Clock}
+
+The DAC controller uses the following clocks:
+
+\begin{itemize}
+    \item \textbf{APB\_CLK:} APB bus clock.
+    \item \textbf{GDMA\_CLK:} Clock of the GDMA input ports.
+    \item \textbf{DAC\_HS\_CLK:} The functional clock of the DAC controller. The following figure represents the SoC clock structure for this clock, which can be sourced from RC\_FAST\_CLK or XTAL\_CLK.
+\end{itemize}
+
+
+\begin{figure}[H]
+    \includegraphics[width=0.95\linewidth]{\modulefiles/figures/DAC_HS_CLK_Diagram.pdf}
+    \centering
+    \caption{DAC\_HS\_CLK Diagram}
+    \label{fig:dac-soc-clk}
+\end{figure}
+
+
+
+For more information on clocks, see Chapter \ref{mod:resclk} \textit{\nameref{mod:resclk}}.
+
+For detailed clock programming procedures, see Section \ref{sec:dac-prog-procedures} \textit{\nameref{sec:dac-prog-procedures}}.
+
+\subsection{Reset}
+
+The DAC controller is reset by three independent active-low resets, one per clock domain:
+
+\begin{itemize}
+    \item \textbf{\texttt{rstn\_apb}:} APB bus reset.
+    \item \textbf{\texttt{rstn\_gdma}:} GDMA reset for the synchronous modules of GDMA input signals.
+    \item \textbf{\texttt{rstn\_dac\_i}:} Resets the DAC functional logic, controlled by \hyperref[fielddesc:LPPERICLKRSTLPDACRSTEN]{LP\_PERICLKRST\_LP\_DAC\_RST\_EN}.
+\end{itemize}
+
+%%%%%%%%%%%%%%%%%%%%%
+%%% Interrupts %%%
+%%%%%%%%%%%%%%%%%%%%%
+
+\section{Interrupts}
+\label{sec:dac-int}
+
+\chipname{}'s DAC controller can generate the DAC\_INTR interrupt signal, which will be sent to the \hyperref[mod:intmtrx]{Interrupt Matrix}.
+
+The interrupt source from the DAC controller and the trigger conditions are listed in Table \ref{tab:dac-int-sources}.
+
+\begin{longtable}{ | L{5cm} | L{6.5cm} | L{4cm} | }
+\caption{DAC's Internal Interrupt Sources} \label{tab:dac-int-sources}
+\\ \hline
+\rowcolor{lightgray}
+\textbf{Internal Interrupt Source} & \textbf{Trigger Condition}  &  \textbf{Interrupt Signal}\\ \hline
+{DAC\_GDMA\_EMPTY\_INT}\label{int:DACGDMAEMPTYINT} &  Asserted when the upstream GDMA buffer is empty while a GDMA transfer is in progress (\hyperref[fielddesc:DACGDMATRANS]{DAC\_GDMA\_TRANS} = 1), indicating a potential underflow of the DAC GDMA datapath. &  DAC\_INTR  \\ \hline
+\end{longtable}
+
+
+\begin{tiplisting}
+For definitions of \textit{interrupt}, \textit{interrupt signal}, \textit{interrupt source}, and their correlations, please refer to Chapter \ref{mod:intmtrx} \textit{\nameref{mod:intmtrx}} > Section \ref{sec:intmtx-int-terminology} \textit{\nameref{sec:intmtx-int-terminology}}.
+\end{tiplisting}
+
+The interrupt source can be enabled, queried, and cleared using the common interrupt registers described in Section \hyperref[interrupt-config-registers]{\textit{Interrupt Configuration Registers}}. The specific registers can be found in Section \ref{sec:dac-reg-summ} \textit{\nameref{sec:dac-reg-summ}}.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%%% Programming Procedures %%%
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\section{Programming Procedures}
+\label{sec:dac-prog-procedures}
+
+\subsection{Common Initialisation}
+\begin{enumerate}
+    \item Select clock source for DAC\_HS\_CLK through \hyperref[fielddesc:LPPERICLKRSTLPDACCLKSEL]{LP\_PERICLKRST\_LP\_DAC\_CLK\_SEL}
+    \begin{enumerate}
+        \item 0: RC\_FAST\_CLK
+        \item 1: XTAL\_CLK
+    \end{enumerate}
+    \item Configure \hyperref[fielddesc:LPPERICLKRSTLPDACDIVNUM]{LP\_PERICLKRST\_LP\_DAC\_DIV\_NUM} to set a proper frequency for DAC\_HS\_CLK.
+    \item Set \hyperref[fielddesc:LPPERICLKRSTLPDACCLKEN]{LP\_PERICLKRST\_LP\_DAC\_CLK\_EN} to 1 to enable DAC\_HS\_CLK.
+    \item Set \hyperref[fielddesc:LPPERICLKRSTLPDACRSTEN]{LP\_PERICLKRST\_LP\_DAC\_RST\_EN} to 0 to deassert reset for DAC.
+    \item Configure the internal DAC clock divider through \hyperref[fielddesc:DACDIVNUM]{DAC\_DIV\_NUM} to generate the desired \texttt{clk\_ls\_pad\_0/1} from DAC\_HS\_CLK.
+    \item For each pad, choose LS mode or HS mode by setting \hyperref[fielddesc:DACHSMODEPADN]{DAC\_HS\_MODE\_PAD\_\regindex{n}} (1 = HS/10-bit, 0 = LS/12-bit).
+    \item Power on the analog block of each DAC pad to be used by setting \hyperref[fielddesc:DACXPDPADN]{DAC\_XPD\_PAD\_\regindex{n}} = 1, then enable its buffer with \hyperref[fielddesc:DACDBUFLSPADN]{DAC\_DBUF\_LS\_PAD\_\regindex{n}} = 1.
+    \item (Optional) Run a calibration cycle: set \hyperref[fielddesc:DACDCALLSPADN]{DAC\_DCAL\_LS\_PAD\_\regindex{n}}, wait for the calibration result to settle, read \hyperref[fielddesc:DACCALIRESULTPADN]{DAC\_CALI\_RESULT\_PAD\_\regindex{n}}, then clear \hyperref[fielddesc:DACDCALLSPADN]{DAC\_DCAL\_LS\_PAD\_\regindex{n}}.\\ 
+\end{enumerate}
+
+\subsection{Generating a Tone with the Sintx Path}
+
+\begin{enumerate}
+    \item Select the Sintx source for the target pad: \hyperref[fielddesc:DACPADNDATASEL]{DAC\_PAD\_\regindex{n}\_DATA\_SEL} = 0.
+    \item Program the Sintx timer target through \hyperref[fielddesc:DACSINTXTIMERTARGET]{DAC\_SINTX\_TIMER\_TARGET}.
+    \item Program the desired waveform shape:
+    \begin{itemize}
+        \item \hyperref[fielddesc:DACSWFSTEP]{DAC\_SW\_FSTEP}: phase increment per Sintx trigger.
+        \item \hyperref[fielddesc:DACSCALEN]{DAC\_SCALE\_\regindex{n}}: amplitude scaling.
+        \item \hyperref[fielddesc:DACDCN]{DAC\_DC\_\regindex{n}}: DC offset.
+        \item \hyperref[fielddesc:DACINVN]{DAC\_INV\_\regindex{n}}: optional full-output inversion or most-significant-bit inversion.
+    \end{itemize}
+    \item Set \hyperref[fielddesc:DACSINTXTIMEREN]{DAC\_SINTX\_TIMER\_EN} = 1 to start the Sintx timer.
+    \item Set \hyperref[fielddesc:DACSWTONE]{DAC\_SW\_TONE} = 1 to release the phase accumulator and start the tone.
+    \item To stop the Sintx tone path, clear \hyperref[fielddesc:DACSWTONE]{DAC\_SW\_TONE}; the accumulator and post-processing are forced to zero, and the output is the DC offset. 
+\end{enumerate}
+
+\subsection{Streaming Samples through the GDMA Path}
+
+\begin{enumerate}
+    \item Select the GDMA source for the target pad: \hyperref[fielddesc:DACPADNDATASEL]{DAC\_PAD\_\regindex{n}\_DATA\_SEL} = 1.
+    \item (Optional) Choose Alternate mode: \hyperref[fielddesc:DACGDMAALTERMODE]{DAC\_GDMA\_ALTER\_MODE} = 1 to route samples alternately to PAD0 and PAD1.
+    \item Reset the DAC FIFO by writing 1 then 0 to \hyperref[fielddesc:DACGDMARESETFIFO]{DAC\_GDMA\_RESET\_FIFO}.
+    \item Program \hyperref[fielddesc:DACGDMATIMERTARGET]{DAC\_GDMA\_TIMER\_TARGET} to set the GDMA output sample rate.
+    \item Configure the upstream GDMA channel to deliver 16-bit samples to the DAC peripheral interface (see Chapter \ref{mod:dma} \textit{\nameref{mod:dma}} for detailed configuration steps).
+    \item Enable the GDMA timer: \hyperref[fielddesc:DACGDMATIMEREN]{DAC\_GDMA\_TIMER\_EN} = 1.
+    \item Arm the transfer by setting \hyperref[fielddesc:DACGDMATRANS]{DAC\_GDMA\_TRANS} = 1. The DAC will start reading samples from GDMA as soon as data is available.
+    \item Enable the underflow interrupt in the interrupt controller if needed.
+    \item To stop streaming, clear \hyperref[fielddesc:DACGDMATRANS]{DAC\_GDMA\_TRANS}, then \hyperref[fielddesc:DACGDMATIMEREN]{DAC\_GDMA\_TIMER\_EN}, and finally pulse \hyperref[fielddesc:DACGDMARESETFIFO]{DAC\_GDMA\_RESET\_FIFO} to flush any leftover samples.
+\end{enumerate}
+
+\subsection{Enabling SAMPLE-HOLD Mode}
+
+\begin{enumerate}
+    \item Program the per-pad wait targets:
+    \begin{itemize}
+        \item \hyperref[fielddesc:DACWAITTARGETSAMPLEPADN]{DAC\_WAIT\_TARGET\_SAMPLE\_PAD\_\regindex{n}}
+        \item \hyperref[fielddesc:DACWAITTARGETHOLDPADN]{DAC\_WAIT\_TARGET\_HOLD\_PAD\_\regindex{n}}
+        \item \hyperref[fielddesc:DACWAITTARGETREFRESHPADN]{DAC\_WAIT\_TARGET\_REFRESH\_PAD\_\regindex{n}}
+    \end{itemize}
+    \item Set \hyperref[fielddesc:DACDSAMPLSPADN]{DAC\_DSAMP\_LS\_PAD\_\regindex{n}} to start the per-pad FSM. The FSM then controls the analog buffer enable, overriding direct software control through \hyperref[fielddesc:DACONLSPADN]{DAC\_ON\_LS\_PAD\_\regindex{n}}.
+    \item Clear \hyperref[fielddesc:DACDSAMPLSPADN]{DAC\_DSAMP\_LS\_PAD\_\regindex{n}} to return to direct buffer control.
+\end{enumerate}
+
+\subsection{Disabling the DAC}
+
+\begin{enumerate}
+    \item Stop all data sources (clear \hyperref[fielddesc:DACSWTONE]{DAC\_SW\_TONE}, \hyperref[fielddesc:DACGDMATRANS]{DAC\_GDMA\_TRANS}, \hyperref[fielddesc:DACGDMATIMEREN]{DAC\_GDMA\_TIMER\_EN}, and \hyperref[fielddesc:DACSINTXTIMEREN]{DAC\_SINTX\_TIMER\_EN}).
+    \item Clear \hyperref[fielddesc:DACDSAMPLSPADN]{DAC\_DSAMP\_LS\_PAD\_\regindex{n}} and \hyperref[fielddesc:DACDBUFLSPADN]{DAC\_DBUF\_LS\_PAD\_\regindex{n}} for each pad.
+    \item Clear \hyperref[fielddesc:DACXPDPADN]{DAC\_XPD\_PAD\_\regindex{n}} to power down the analog block for both DAC PADs.
+    \item (Optional) Disable the DAC functional clock at the system clock controller.
+\end{enumerate}
+
+%%%%%%%%%%%%%%%%%%%%%%%%
+%%% Register Summary %%%
+%%%%%%%%%%%%%%%%%%%%%%%%
+
+\newpage
+\hypertarget{dac-reg-summ}{}
+\section{Register Summary}
+\label{sec:dac-reg-summ}
+
+The addresses in this section are relative to the DAC controller base address provided in Table \ref{tab:sysmem-base-address} in Chapter \ref{mod:sysmem} \textit{\nameref{mod:sysmem}}.
+
+The abbreviations given in Column \textbf{Access} are explained in Section \hyperref[glossary-access-types]{\textit{Access Types for Registers}}.
+
+
+\subfile{\modulefiles/60-DAC-reg-summ__EN}
+
+%%%%%%%%%%%%%%%%%
+%%% Registers %%%
+%%%%%%%%%%%%%%%%%
+
+\newpage
+\section{Registers}
+
+The addresses in this section are relative to the DAC controller base address provided in Table \ref{tab:sysmem-base-address} in Chapter \ref{mod:sysmem} \textit{\nameref{mod:sysmem}}.
+
+For how to program reserved fields, please refer to Section \hyperref[programming-reserved-field]{\textit{Programming Reserved Register Field}}.\\
+
+
+
+
+
+
+
+
+
+
+
+
+
+\subfile{\modulefiles/60-DAC-reg__EN}
+
+\end{document}
