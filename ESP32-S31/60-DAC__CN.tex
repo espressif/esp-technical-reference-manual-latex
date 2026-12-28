@@ -1,0 +1,489 @@
+\newif\ifglobal
+
+%%%%%%%%%%%%%%%%%%%%%%%
+%%% Compile to view %%%
+%%%%%%%%%%%%%%%%%%%%%%%
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%%% Readme:                                     %%%
+%%% https://www.overleaf.com/read/bwdjvfjksvjy/ %%%
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+% >>> M?: marks a module setting number or important notice
+
+% >>> M4: Set {./relative-path} to external files for this module <<<
+\def \modulefiles {./60-DAC}
+% To add an external file, use:
+% (Replace '---' with actual filename)
+% '\input{\modulefiles/tables/---.tex}' for tables
+% '\includegraphics{\modulefiles/figures/---}' for figures
+% '\subfile{\modulefiles/---}' for register files
+
+% >>> M1: This module is in global project? <<<
+% 'YES' - uncomment; 'NO' - comment out
+\globaltrue
+
+\ifglobal
+    \documentclass[main\_\_CN.tex]{subfiles}
+
+\else
+    % Font "FandolSong-Regular" used by ctex does not have GSUB table.
+    % It causes warnings that do not affect compilation and can be ignored.
+    \PassOptionsToPackage{quiet}{fontspec}
+
+    \documentclass[openany, 10pt]{book}
+
+    % >>> M2: In ./00-shared/preamble-trm-module, also find
+    %         settings for visibility of todo notes, watermark <<<
+    \usepackage{preamble-trm-module}
+
+    % Enable Chinese typesetting
+    \usepackage{ctex}
+
+    % >>> M3: Temporary labels in Chinese
+    %         you can add your own labels there <<<
+    \myexternaldocument{./00-shared/temp-labels-cn}
+
+\fi %\ifglobal
+
+\setcounter{secnumdepth}{4}
+
+% >>> M5: If this module needs any updates in
+% './00-shared/preamble-trm-module.sty'
+% (include additional package, etc.), contact your module PM
+% or create the file './00-shared/changelog.tex' make the
+% necessary updates yourself and document them in this file <<<
+
+% Make text left-aligned and allow latex to break pages naturally, comment out for full justification
+\raggedright
+\raggedbottom
+
+\begin{document}
+
+% Sets language into which pre-defined bits of text are translated
+\selectlanguage{chinese}
+\setchineseformatting
+
+% Do not delete this block
+\ifglobal
+% Add the following front matter if
+% this module is outside of global project
+\else
+    \InputIfFileExists{readme}{}{}
+    \clearpage
+    \listoftodos
+    \listofdonetodos
+    \tableofcontents
+    %\listoftables
+    %\listoffigures
+\fi
+
+%%%%%%%%%%%%%%%%%%%%%%%%%
+%%% TRM Module Begins %%%
+%%%%%%%%%%%%%%%%%%%%%%%%%
+
+%%%%%%%%%%%%%%%%%%%
+%%% Module Name %%%
+%%%%%%%%%%%%%%%%%%%
+
+\hypertarget{dac}{}
+\chapter{DAC 控制器 (DAC)}
+\label{mod:dac}
+
+%%%%%%%%%%%%%%%%
+%%% Overview %%%
+%%%%%%%%%%%%%%%%
+
+\section{概述}
+\label{sec:dac-overview}
+
+\chipname{} 集成了一个双通道数模转换器 (Digital-to-Analog Converter, DAC) 控制器，用于驱动片上的两个 DAC 模拟输出 PAD（PAD0 和 PAD1）。每个 PAD 均可独立配置为 12 位低速 (LS) 模式或 10 位高速 (HS) 模式，且可以分别从以下两条内部输出通路中独立选择其数据来源：
+
+\begin{itemize}
+    \item \textbf{GDMA 通路：} 接收 GDMA 数据流并将低 12 位输出至模拟 PAD。可编程定时器用于控制输出采样率，在交替模式下，两个 PAD 交替接收同一数据流中的采样值。
+    \item \textbf{Sintx (Sine Transmit) 通路：} 利用相位累加器生成查表索引，并通过该索引访问片上正弦波查找表 (LUT)，从而生成正弦波形。输出幅值、直流偏置、极性和频率均可通过软件配置，因此在没有外部数据源可用时，该通路可用于产生单音信号、校准激励或测试波形。
+
+
+\end{itemize}
+
+DAC 控制器的典型用途包括：
+
+\begin{itemize}
+    \item 根据系统存储中通过 GDMA 传输的采样数据，生成模拟音频、语音提示或任意波形。
+    \item 利用片上正弦 LUT 生成单音信号或固定直流信号，且不占用 CPU 或 GDMA 带宽。
+    \item 通过周期性的 SAMPLE/HOLD/REFRESH 循环驱动低功耗模拟外设，在输出电平稳定时最大程度减少模拟缓冲器的活动。
+\end{itemize}
+
+%%%%%%%%%%%%%%%%%%%
+%%% Terminology %%%
+%%%%%%%%%%%%%%%%%%%
+
+\section{术语表}
+\label{sec:dac-term}
+
+为了更好地说明 DAC 控制器的功能，本章使用了以下术语。
+
+\begin{longtable}[c]{ R{4cm} p{12.5cm} }
+    \textbf{PAD0/PAD1} & DAC 的两个模拟输出 PAD。每个 PAD 均拥有各自独立的模拟模块、校准结果、SAMPLE/HOLD 控制以及数据通路选择。\\
+    \textbf{LS 模式} & 低速模式。PAD 在每个功能时钟边沿都会输出完整的 12 位码值。\\
+    \textbf{HS 模式} & 高速模式。PAD 输出 10 位码值。\\
+    \textbf{GDMA 通路} & GDMA 是 General Direct Memory Access 的缩写。软件运行时，GDMA 可接管向 DAC 传输数据流的工作。\\
+    \textbf{LUT} & 查找表 (look-up table) 的简称。\\
+    \textbf{Sintx 通路} & Sintx 为 Sine Transmit 的缩写。内部正弦波生成数据通路，利用相位累加器和正弦 LUT 生成单音信号，也称为“正弦 LUT 通路”。\\
+    \textbf{SAMPLE/HOLD/REFRESH} & DAC PAD 工作于 SAMPLE-HOLD 模式时，模拟缓冲器的三个工作阶段。``SAMPLE" 阶段将保持电容充电至新的码值；``HOLD" 阶段关闭缓冲器，使模拟输出稳定；``REFRESH" 阶段周期性地重新采样，以补偿漏电流的影响。\\
+    \textbf{\regindex{n}} & 本章通篇使用的 PAD、寄存器及信号索引。 \\
+    & 有效取值：\regindex{n} = 0 对应 PAD0 及其相关寄存器和信号；\regindex{n} = 1 对应 PAD1 及其相关寄存器和信号。 \\
+    \textbf{校准 (CALI)} & DAC 模拟缓冲器的片上自校准 (self-trim) 功能。软件通过 \hyperref[fielddesc:DACDCALLSPADN]{DAC\_DCAL\_LS\_PAD\_\regindex{n}} 触发校准，模拟模块将结果上报并发送至 \hyperref[fielddesc:DACCALIRESULTPADN]{DAC\_CALI\_RESULT\_PAD\_\regindex{n}}。详细信息请参考 \ref{sec:cali-procedures} \textit{\nameref{sec:cali-procedures}}。\\
+    \textbf{交替 (ALTER) 模式} & 一种 GDMA 模式，在该模式下，连续的 12 位采样值交替送往 PAD0 和 PAD1，每个 PAD 的更新速率为 GDMA 数据流采样率的一半。\\
+\end{longtable}
+
+%%%%%%%%%%%%%%%%%%%%
+%%% Feature List %%%
+%%%%%%%%%%%%%%%%%%%%
+
+\section{主要特性}
+\label{sec:dac-features}
+
+DAC 控制器具有以下特性：
+
+\begin{itemize}
+    \item 两个独立的模拟输出 PAD（PAD0、PAD1）
+    \item 每个 PAD 可选择两种输出速度：
+    \begin{itemize}
+        \item 12 位 LS 模式
+        \item 10 位 HS 模式
+    \end{itemize}
+    \item 每个 PAD 可编程的模拟侧控制信号：掉电控制 (XPD)、缓冲器使能 (DBUF)、校准触发 (DCAL)、SAMPLE-HOLD 模式使能 (DSAMP)、ADC MUX 使能 (EN\_ADC\_MUX)
+    \item GDMA 通路：
+    \begin{itemize}
+        \item 24 位可编程定时器，用于控制输出采样率 (\hyperref[fielddesc:DACGDMATIMERTARGET]{DAC\_GDMA\_TIMER\_TARGET})
+        \item 交替模式 (\hyperref[fielddesc:DACGDMAALTERMODE]{DAC\_GDMA\_ALTER\_MODE})，数据流交替驱动 PAD0 和 PAD1
+    \end{itemize}
+    \item Sintx 通路：
+    \begin{itemize}
+        \item 16 位相位累加器，具有 16 位可编程频率步长 (\hyperref[fielddesc:DACSWFSTEP]{DAC\_SW\_FSTEP})
+        \item 256 项正弦 LUT，同时提供 10 位和 12 位两种位宽；当前生效的 LUT 由各 PAD 的 HS/LS 模式选择决定
+        \item 24 位可编程 Sintx 定时器，用于控制 LUT 更新速率 (\hyperref[fielddesc:DACSINTXTIMERTARGET]{DAC\_SINTX\_TIMER\_TARGET})
+        \item 每 PAD 可独立设置输出缩放：右移 0、1、2 或 3 位 (\hyperref[fielddesc:DACSCALEN]{DAC\_SCALE\_\regindex{n}})
+        \item 每 PAD 可独立设置 12 位直流偏置 (\hyperref[fielddesc:DACDCN]{DAC\_DC\_\regindex{n}})，并将其与正弦 LUT 输出数据进行饱和叠加
+        \item 每 PAD 可独立设置输出反转 (\hyperref[fielddesc:DACINVN]{DAC\_INV\_\regindex{n}})：整体输出反转或最高有效位反转
+        \item 由软件控制的单音信号使能位 (\hyperref[fielddesc:DACSWTONE]{DAC\_SW\_TONE})，用于启动/停止正弦波发生器
+    \end{itemize}
+    \item 每 PAD 可独立使用的 SAMPLE-HOLD 模式：
+    \begin{itemize}
+        \item 四状态 (IDLE/SAMPLE/HOLD/REFRESH) 有限状态机 (FSM)，运行在分频后的 DAC 时钟上
+        \item 每 PAD 拥有三个独立的 16 位等待计数器，分别对应 SAMPLE、HOLD、REFRESH 三个阶段
+        \item 当输入码值发生变化时自动切回 SAMPLE 阶段
+    \end{itemize}
+    \item 可编程功能时钟分频器，具有 16 位分频系数，以实现精细的 DAC 时钟生成
+    \item 一个中断源：\hyperref[int:DACGDMAEMPTYINT]{DAC\_GDMA\_EMPTY\_INT}，在有效传输期间 GDMA 数据流发生下溢时置位
+\end{itemize}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%%% Architectural Overview %%%
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\section{结构概览}
+\label{sec:dac-arch-overview}
+
+图 \ref{fig:dac-arch} \textit{\nameref{fig:dac-arch}} 展示了 DAC 控制器的主要功能模块及其相互连接方式。在 HS 模式下，需要在对应的 DAC PAD\_OUT 管脚上串联一个 80~$\Omega$ 的电阻；而在 LS 模式下，外接在 DAC PAD\_OUT 管脚上的负载电容不得超过 50 pF。
+
+\begin{figure}[H]
+    \includegraphics[width=0.8\linewidth]{\modulefiles/figures/dac-Top level structure.pdf}
+    \centering
+    \caption{DAC 控制器顶层架构}
+    \label{fig:dac-arch}
+\end{figure}
+
+DAC 控制器由以下功能模块组成：
+
+\begin{itemize}
+    \item \textbf{时钟分频器：} 将高速 DAC 源时钟 \texttt{DAC\_HS\_CLK} 分频为较低速的功能时钟 \texttt{clk\_ls\_pad\_0/1}
+    \item \textbf{GDMA 接口模块：} 从 GDMA 接口输入端收集数据，内含交替模式工作逻辑。
+    \item \textbf{Sintx 发生器：} 实现 Sintx 通路及其软件配置通路。\\
+\end{itemize}
+
+两个输出 PAD 相互独立：其数据源选择 (\hyperref[fielddesc:DACPADNDATASEL]{DAC\_PAD\_\regindex{n}\_DATA\_SEL})、HS/LS 模式、缩放、反转、直流偏置、SAMPLE-HOLD 计时器以及模拟侧控制信号均可单独编程。唯一共享的资源是 GDMA 定时器（在启用交替模式时同时为两个 PAD 提供数据）以及 Sintx 定时器。
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%%% Functional Description %%%
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\section{功能描述}
+\label{sec:dac-func-descr}
+
+\subsection{输出通路选择}
+
+对于每个 PAD，最终发送至模拟模块的 12 位输出数据由 \hyperref[fielddesc:DACPADNDATASEL]{DAC\_PAD\_\regindex{n}\_DATA\_SEL} 选择：
+
+\begin{itemize}
+    \item \hyperref[fielddesc:DACPADNDATASEL]{DAC\_PAD\_\regindex{n}\_DATA\_SEL} = 1：该 PAD 输出来自 GDMA 通路的采样数据。\\
+    \item \hyperref[fielddesc:DACPADNDATASEL]{DAC\_PAD\_\regindex{n}\_DATA\_SEL} = 0：该 PAD 输出来自 Sintx 通路的采样数据。
+\end{itemize}
+
+DAC 对发送至该 PAD 的 12 位数据的处理方式取决于 \hyperref[fielddesc:DACHSMODEPADN]{DAC\_HS\_MODE\_PAD\_\regindex{n}}：
+
+\begin{itemize}
+    \item \hyperref[fielddesc:DACHSMODEPADN]{DAC\_HS\_MODE\_PAD\_\regindex{n}} = 0（LS，12 位）：全部 12 位原样转发至模拟 PAD。
+    \item \hyperref[fielddesc:DACHSMODEPADN]{DAC\_HS\_MODE\_PAD\_\regindex{n}} = 1（HS，10 位）：低 10 位驱动模拟 PAD。在 Sintx 通路中，将选用 10 位 LUT。
+\end{itemize}
+
+\subsection{GDMA 通路}
+
+GDMA 通路将通过 GDMA 接口传送的 16 位采样数据流，转换为提供给两个模拟 PAD 的 12 位码值。
+
+\subsubsection{GDMA 输出频率设置}
+\label{sec:dac-gdma-timer}
+
+当 \hyperref[fielddesc:DACGDMATIMEREN]{DAC\_GDMA\_TIMER\_EN} = 1 时，GDMA 通路根据 \hyperref[fielddesc:DACGDMATIMERTARGET]{DAC\_GDMA\_TIMER\_TARGET} 的配置调节输出频率，计算公式如下：
+
+\[
+    f_{\text{trig}} \;=\; \frac{f_{\text{DAC\_HS\_CLK}}}{\hyperref[fielddesc:DACGDMATIMERTARGET]{DAC\_GDMA\_TIMER\_TARGET}}
+\]
+
+如果 \hyperref[fielddesc:DACGDMATIMERTARGET]{DAC\_GDMA\_TIMER\_TARGET} 配置为 0 或 1，则输出频率为：
+
+\[
+    f_{\text{trig}} \;=\; f_{\text{DAC\_HS\_CLK}}
+\]
+
+当 \hyperref[fielddesc:DACGDMATIMEREN]{DAC\_GDMA\_TIMER\_EN} = 0 时，GDMA 通路停止读取采样数据。
+
+
+\subsubsection{交替模式}
+
+当 \hyperref[fielddesc:DACGDMAALTERMODE]{DAC\_GDMA\_ALTER\_MODE} = 1 时，GDMA 通路将连续的采样值交替发送至 PAD0 和 PAD1。
+
+当 \hyperref[fielddesc:DACGDMAALTERMODE]{DAC\_GDMA\_ALTER\_MODE} = 0（默认值）时，GDMA 通路将同一采样数据同时广播至两个 PAD。
+
+若要使交替模式在模拟 PAD 上真正生效，\hyperref[fielddesc:DACPADNDATASEL]{DAC\_PAD\_0\_DATA\_SEL} 和 \hyperref[fielddesc:DACPADNDATASEL]{DAC\_PAD\_1\_DATA\_SEL} 都必须设置为 1（选择 GDMA 数据源）。
+
+\subsection{Sintx 通路和软件通路}
+
+Sintx 通路无需任何 GDMA 数据传输，即可在内部生成周期性波形。它运行在 DAC 功能时钟上，由相位累加器、正弦 LUT 以及每 PAD 独立的后处理链路组成。
+
+若要直接输出软件配置的值，可将 \hyperref[fielddesc:DACSWTONE]{DAC\_SW\_TONE} 置 0，然后通过 \hyperref[fielddesc:DACDCN]{DAC\_DC\_\regindex{n}}（12 位）控制 DAC 输出值。此时，缩放和极性反转仍然生效。
+
+\subsubsection{相位累加器与 LUT}
+
+当 \hyperref[fielddesc:DACSWTONE]{DAC\_SW\_TONE} 被清除时，累加器及后处理流水线均被复位为零。
+
+当 \hyperref[fielddesc:DACSWTONE]{DAC\_SW\_TONE} 置位时，对于每个 PAD，\hyperref[fielddesc:DACHSMODEPADN]{DAC\_HS\_MODE\_PAD\_\regindex{n}} 在 HS 模式下选择 10 位 LUT，在 LS 模式下选择 12 位 LUT。Sintx 触发信号由独立的内置定时器产生，该定时器通过 \hyperref[fielddesc:DACSINTXTIMEREN]{DAC\_SINTX\_TIMER\_EN} 和 \hyperref[fielddesc:DACSINTXTIMERTARGET]{DAC\_SINTX\_TIMER\_TARGET} 进行配置。PAD 端观察到的输出频率为：
+
+\[
+    f_{\text{out}} \;=\; \frac{f_{\text{DAC\_HS\_CLK}}}{\hyperref[fielddesc:DACSINTXTIMERTARGET]{DAC\_SINTX\_TIMER\_TARGET}} \cdot \frac{\hyperref[fielddesc:DACSWFSTEP]{DAC\_SW\_FSTEP}}{2^{16}}
+\]
+
+如果 \hyperref[fielddesc:DACSINTXTIMERTARGET]{DAC\_SINTX\_TIMER\_TARGET} 配置为 0 或 1，则
+
+\[
+    f_{\text{out}} \;=\; f_{\text{DAC\_HS\_CLK}} \cdot \frac{\hyperref[fielddesc:DACSWFSTEP]{DAC\_SW\_FSTEP}}{2^{16}}
+\]
+
+\subsubsection{每 PAD 独立的后处理}
+
+每个 PAD 均独立对 LUT 输出执行以下后处理：
+
+\begin{enumerate}
+    \item \textbf{缩放} \hyperref[fielddesc:DACSCALEN]{DAC\_SCALE\_\regindex{n}} 将 LUT 输出右移 0、1、2 或 3 位，分别相当于将幅值除以 1、2、4 或 8。
+    \item \textbf{直流偏置与饱和处理} \hyperref[fielddesc:DACDCN]{DAC\_DC\_\regindex{n}}（12 位）会被加到经过缩放的采样值上。在 LS 模式下，若结果达到 13 位，将饱和至 \texttt{0xFFF}；在 HS 模式（输出位宽为 10 位）下，若结果达到 11 位，将饱和至 \texttt{0x3FF}。
+    \item \textbf{极性反转} \hyperref[fielddesc:DACINVN]{DAC\_INV\_\regindex{n}} = 0 时不反转；为 1 时按位反转整个输出；为 2 时仅反转最高有效位；不建议用户使用取值 3。在 HS 模式下，取值 2 会反转 10 位输出的第 9 位。
+\end{enumerate}
+
+后处理完成的码值在下一个 Sintx 触发边沿锁存，并送至 PAD 输出多路复用器。
+
+\subsection{SAMPLE-HOLD 模式}
+
+将 \hyperref[fielddesc:DACDSAMPLSPADN]{DAC\_DSAMP\_LS\_PAD\_\regindex{n}} 置 1，可使 DAC 模拟缓冲器进入 SAMPLE-HOLD 模式，从而降低静态电流消耗。在该模式下工作时，应在 DAC PAD 的 PAD\_OUT 引脚上外接一个电容（建议使用 100 nF）。SAMPLE-HOLD 模式有以下四种状态：\\
+
+\begin{itemize}
+    \item \textbf{IDLE} 不驱动模拟缓冲器，直至 \hyperref[fielddesc:DACDSAMPLSPADN]{DAC\_DSAMP\_LS\_PAD\_\regindex{n}} 被置 1。
+    \item \textbf{SAMPLE} 硬件逻辑将覆盖软件对 \hyperref[fielddesc:DACONLSPADN]{DAC\_ON\_LS\_PAD\_\regindex{n}} 的控制：无论软件如何配置，在此状态下该位都会被强制覆盖为 1。DAC 将模拟缓冲器的输出电压驱动至设定值，同时等待计数器不断递增，直至达到 \hyperref[fielddesc:DACWAITTARGETSAMPLEPADN]{DAC\_WAIT\_TARGET\_SAMPLE\_PAD\_\regindex{n}}，此时切换至 HOLD 阶段。若在 SAMPLE 期间输入码值发生变化，等待计数器将从 0 重新开始计数。
+    \item \textbf{HOLD} 硬件逻辑将覆盖软件对 \hyperref[fielddesc:DACONLSPADN]{DAC\_ON\_LS\_PAD\_\regindex{n}} 的控制：无论软件如何配置，在此状态下该位都会被强制覆盖为 0。此时，DAC 不驱动模拟缓冲器，输出电压由连接至 PAD\_OUT 引脚的电容维持。等待计数器不断递增，直至达到 \hyperref[fielddesc:DACWAITTARGETHOLDPADN]{DAC\_WAIT\_TARGET\_HOLD\_PAD\_\regindex{n}}，随后进入 REFRESH 阶段。若在 HOLD 期间输入码值发生变化，则跳回 SAMPLE 阶段以跟踪新值。
+    \item \textbf{REFRESH} 硬件逻辑将覆盖软件对 \hyperref[fielddesc:DACONLSPADN]{DAC\_ON\_LS\_PAD\_\regindex{n}} 的控制：无论软件如何配置，在此状态下该位都会被再次强制覆盖为 1，以便为外接电容补充电荷。等待计数器不断递增，直至达到 \hyperref[fielddesc:DACWAITTARGETREFRESHPADN]{DAC\_WAIT\_TARGET\_REFRESH\_PAD\_\regindex{n}}；随后返回 HOLD 阶段。
+\end{itemize}
+
+\subsection{校准}
+\label{sec:cali-procedures}
+
+每个 PAD 均可独立执行以下模拟自校准 (self-trim) 流程：
+
+\begin{enumerate}
+    \item 软件向 \hyperref[fielddesc:DACDBUFLSPADN]{DAC\_DBUF\_LS\_PAD\_\regindex{n}} 写 1，为缓冲器上电。
+    \item 软件向 \hyperref[fielddesc:DACXPDPADN]{DAC\_XPD\_PAD\_\regindex{n}} 写 1，为 DAC PAD 上电。
+    \item 软件向 \hyperref[fielddesc:DACDCALLSPADN]{DAC\_DCAL\_LS\_PAD\_\regindex{n}} 写 1，启动校准。
+    \item 软件将 \hyperref[fielddesc:DACDCN]{DAC\_DC\_\regindex{n}} 设置为 2048。
+    \item 将变量 Bias 的初始值设为 32。
+    \item 软件开始执行以下循环：
+    \subitem 等待 100~\textmu s 后，软件先将此前的 \hyperref[fielddesc:DACCALIOUTPADN]{DAC\_CALI\_OUT\_PAD\_\regindex{n}} 值记录在 Cali\_old\_\regindex{n} 中，然后读取当前的 \hyperref[fielddesc:DACCALIOUTPADN]{DAC\_CALI\_OUT\_PAD\_\regindex{n}} 值。
+    \subitem 若这是循环的第一次迭代，则将 Cali\_old\_\regindex{n} 设为当前的 \hyperref[fielddesc:DACCALIOUTPADN]{DAC\_CALI\_OUT\_PAD\_\regindex{n}}。
+    \subitem 若 Cali\_old\_\regindex{n} != \hyperref[fielddesc:DACCALIOUTPADN]{DAC\_CALI\_OUT\_PAD\_\regindex{n}}，则将 Bias 更新为其当前值的一半。
+    \subitem 若 \hyperref[fielddesc:DACCALIOUTPADN]{DAC\_CALI\_OUT\_PAD\_\regindex{n}} = 1：将 Bias 加到 \hyperref[fielddesc:DACDCN]{DAC\_DC\_\regindex{n}}。
+    \subitem 若 \hyperref[fielddesc:DACCALIOUTPADN]{DAC\_CALI\_OUT\_PAD\_\regindex{n}} = 0：从 \hyperref[fielddesc:DACDCN]{DAC\_DC\_\regindex{n}} 中减去 Bias。
+    \item 循环结束后，软件将校准结果存入 \hyperref[fielddesc:DACCALIRESULTPADN]{DAC\_CALI\_RESULT\_PAD\_\regindex{n}}，该结果此后将作为偏置值，供软件在后续配置 \hyperref[fielddesc:DACDCN]{DAC\_DC\_\regindex{n}} 时参考。
+    \item 校准完成后，软件清除 \hyperref[fielddesc:DACDCALLSPADN]{DAC\_DCAL\_LS\_PAD\_\regindex{n}}。
+\end{enumerate}
+
+\subsection{时钟}
+
+DAC 控制器使用以下时钟：
+
+\begin{itemize}
+    \item \textbf{APB\_CLK：} APB 总线时钟。
+    \item \textbf{GDMA\_CLK：} GDMA 输入端口的时钟。
+    \item \textbf{DAC\_HS\_CLK：} DAC 控制器的功能时钟。下图展示了该时钟对应的 SoC 时钟结构。该时钟有两个可选来源：RC\_FAST\_CLK 和 XTAL\_CLK。
+\end{itemize}
+
+\begin{figure}[H]
+    \includegraphics[width=0.95\linewidth]{\modulefiles/figures/DAC_HS_CLK_Diagram.pdf}
+    \centering
+    \caption{DAC\_HS\_CLK 示意图}
+    \label{fig:dac-soc-clk}
+\end{figure}
+
+有关时钟的更多信息，请查看章节 \ref{mod:resclk} \textit{\nameref{mod:resclk}}。
+
+时钟的详细配置流程，请查看章节 \ref{sec:dac-prog-procedures} \textit{\nameref{sec:dac-prog-procedures}}。
+
+\subsection{复位}
+
+DAC 控制器由三个独立的低电平有效复位信号复位，每个时钟域对应一个复位信号：
+
+\begin{itemize}
+    \item \textbf{\texttt{rstn\_apb}：} APB 总线复位信号。
+    \item \textbf{\texttt{rstn\_gdma}：} 用于 GDMA 输入信号同步模块的 GDMA 复位。
+    \item \textbf{\texttt{rstn\_dac\_i}：} 复位 DAC 功能逻辑，由 \hyperref[fielddesc:LPPERICLKRSTLPDACRSTEN]{LP\_PERICLKRST\_LP\_DAC\_RST\_EN} 控制。
+\end{itemize}
+
+
+%%%%%%%%%%%%%%%%%%%%%
+%%% Interrupts %%%
+%%%%%%%%%%%%%%%%%%%%%
+
+\section{中断}
+\label{sec:dac-int}
+
+\chipname{} 的 DAC 控制器可以生成 DAC\_INTR 中断信号，并发送给 \hyperref[mod:intmtrx]{中断矩阵}。
+
+DAC 控制器的中断源及其触发条件如表 \ref{tab:dac-int-sources} 所示。
+
+\begin{longtable}{ | L{5cm} | L{6.5cm} | L{4cm} | }
+\caption{DAC 内部中断源} \label{tab:dac-int-sources}
+\\ \hline
+\rowcolor{lightgray}
+\textbf{内部中断源} & \textbf{触发条件}  &  \textbf{中断信号}\\ \hline
+{DAC\_GDMA\_EMPTY\_INT}\label{int:DACGDMAEMPTYINT} &  当 GDMA 传输正在进行 (\hyperref[fielddesc:DACGDMATRANS]{DAC\_GDMA\_TRANS} = 1) 且上游 GDMA 缓冲区为空时触发，表示 DAC GDMA 数据通路可能发生下溢。 &  DAC\_INTR  \\ \hline
+\end{longtable}
+
+\begin{tiplisting}
+中断、中断源、中断信号等术语的解释以及它们之间的联系请参考章节 \ref{mod:intmtrx} \textit{\nameref{mod:intmtrx}} > \ref{sec:intmtx-int-terminology} \textit{\nameref{sec:intmtx-int-terminology}}。
+\end{tiplisting}
+
+该中断源可使用通用中断寄存器进行使能、查询和清除，详见章节 \hyperref[interrupt-config-registers]{\textit{中断配置寄存器}}。具体寄存器名称请查看 \ref{sec:dac-reg-summ} \textit{\nameref{sec:dac-reg-summ}}。
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%%% Programming Procedures %%%
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\section{配置流程}
+\label{sec:dac-prog-procedures}
+
+\subsection{通用初始化}
+
+\begin{enumerate}
+    \item 通过 \hyperref[fielddesc:LPPERICLKRSTLPDACCLKSEL]{LP\_PERICLKRST\_LP\_DAC\_CLK\_SEL} 为 DAC\_HS\_CLK 选择时钟源
+    \begin{enumerate}
+        \item 0：RC\_FAST\_CLK
+        \item 1：XTAL\_CLK
+    \end{enumerate}
+    \item 配置 \hyperref[fielddesc:LPPERICLKRSTLPDACDIVNUM]{LP\_PERICLKRST\_LP\_DAC\_DIV\_NUM}，为 DAC\_HS\_CLK 设置合适的频率。
+    \item 将 \hyperref[fielddesc:LPPERICLKRSTLPDACCLKEN]{LP\_PERICLKRST\_LP\_DAC\_CLK\_EN} 置 1，使能 DAC\_HS\_CLK。
+    \item 将 \hyperref[fielddesc:LPPERICLKRSTLPDACRSTEN]{LP\_PERICLKRST\_LP\_DAC\_RST\_EN} 置 0，解除 DAC 的复位。
+    \item 通过 \hyperref[fielddesc:DACDIVNUM]{DAC\_DIV\_NUM} 配置内部 DAC 时钟分频器，对 DAC\_HS\_CLK 进行分频，生成所需的 \texttt{clk\_ls\_pad\_0/1}。
+    \item 对每个 PAD，通过设置 \hyperref[fielddesc:DACHSMODEPADN]{DAC\_HS\_MODE\_PAD\_\regindex{n}}（1 = HS/10 位，0 = LS/12 位）选择 LS 模式或 HS 模式。
+    \item 对于每个待使用的 DAC PAD，将 \hyperref[fielddesc:DACXPDPADN]{DAC\_XPD\_PAD\_\regindex{n}} 置 1，使其模拟模块上电，然后将 \hyperref[fielddesc:DACDBUFLSPADN]{DAC\_DBUF\_LS\_PAD\_\regindex{n}} 置 1，使能其缓冲器。
+    \item （可选）执行一次校准流程：置位 \hyperref[fielddesc:DACDCALLSPADN]{DAC\_DCAL\_LS\_PAD\_\regindex{n}}，等待校准结果稳定，读取 \hyperref[fielddesc:DACCALIRESULTPADN]{DAC\_CALI\_RESULT\_PAD\_\regindex{n}}，然后清除 \hyperref[fielddesc:DACDCALLSPADN]{DAC\_DCAL\_LS\_PAD\_\regindex{n}}。\\
+\end{enumerate}
+
+\subsection{使用 Sintx 通路生成单音信号}
+
+\begin{enumerate}
+    \item 为目标 PAD 选择 Sintx 数据源：\hyperref[fielddesc:DACPADNDATASEL]{DAC\_PAD\_\regindex{n}\_DATA\_SEL} = 0。
+    \item 通过 \hyperref[fielddesc:DACSINTXTIMERTARGET]{DAC\_SINTX\_TIMER\_TARGET} 配置 Sintx 定时器目标值。
+    \item 配置所需的波形形状：
+    \begin{itemize}
+        \item \hyperref[fielddesc:DACSWFSTEP]{DAC\_SW\_FSTEP}：每次 Sintx 触发对应的相位增量。
+        \item \hyperref[fielddesc:DACSCALEN]{DAC\_SCALE\_\regindex{n}}：幅值缩放。
+        \item \hyperref[fielddesc:DACDCN]{DAC\_DC\_\regindex{n}}：直流偏置。
+        \item \hyperref[fielddesc:DACINVN]{DAC\_INV\_\regindex{n}}：可选的整体输出反转或最高有效位反转。
+    \end{itemize}
+    \item 将 \hyperref[fielddesc:DACSINTXTIMEREN]{DAC\_SINTX\_TIMER\_EN} 置 1，启动 Sintx 定时器。
+    \item 将 \hyperref[fielddesc:DACSWTONE]{DAC\_SW\_TONE} 置 1，释放相位累加器并启动单音信号输出。
+    \item 若要停止 Sintx 单音通路，请清除 \hyperref[fielddesc:DACSWTONE]{DAC\_SW\_TONE}。此时累加器及后处理链路将被强制清零，输出为直流偏移量。
+\end{enumerate}
+
+\subsection{通过 GDMA 通路传输采样数据}
+
+\begin{enumerate}
+    \item 为目标 PAD 选择 GDMA 数据源：\hyperref[fielddesc:DACPADNDATASEL]{DAC\_PAD\_\regindex{n}\_DATA\_SEL} = 1。
+    \item （可选）选择交替模式：将 \hyperref[fielddesc:DACGDMAALTERMODE]{DAC\_GDMA\_ALTER\_MODE} 置 1，使 PAD0 与 PAD1 交替接收采样数据。
+    \item 向 \hyperref[fielddesc:DACGDMARESETFIFO]{DAC\_GDMA\_RESET\_FIFO} 先写 1 再写 0。
+    \item 通过 \hyperref[fielddesc:DACGDMATIMERTARGET]{DAC\_GDMA\_TIMER\_TARGET} 设置 GDMA 输出采样率。
+    \item 配置上游 GDMA 通道，使其向 DAC 外设接口传输 16 位采样数据（详细配置步骤见章节 \ref{mod:dma} \textit{\nameref{mod:dma}}）。
+    \item 使能 GDMA 定时器：将 \hyperref[fielddesc:DACGDMATIMEREN]{DAC\_GDMA\_TIMER\_EN} 置 1。
+    \item 将 \hyperref[fielddesc:DACGDMATRANS]{DAC\_GDMA\_TRANS} 置 1，启动传输。一旦有数据可用，DAC 将开始从 GDMA 读取采样数据。
+    \item 如有需要，在中断控制器中使能下溢中断。
+    \item 若要停止数据流传输，先清除 \hyperref[fielddesc:DACGDMATRANS]{DAC\_GDMA\_TRANS}，再清除 \hyperref[fielddesc:DACGDMATIMEREN]{DAC\_GDMA\_TIMER\_EN}，最后向 \hyperref[fielddesc:DACGDMARESETFIFO]{DAC\_GDMA\_RESET\_FIFO} 先写 1 再写 0，以清空残留的采样数据。
+\end{enumerate}
+
+\subsection{使能 SAMPLE-HOLD 模式}
+
+\begin{enumerate}
+    \item 配置每个 PAD 的等待目标值：
+    \begin{itemize}
+        \item \hyperref[fielddesc:DACWAITTARGETSAMPLEPADN]{DAC\_WAIT\_TARGET\_SAMPLE\_PAD\_\regindex{n}}
+        \item \hyperref[fielddesc:DACWAITTARGETHOLDPADN]{DAC\_WAIT\_TARGET\_HOLD\_PAD\_\regindex{n}}
+        \item \hyperref[fielddesc:DACWAITTARGETREFRESHPADN]{DAC\_WAIT\_TARGET\_REFRESH\_PAD\_\regindex{n}}
+    \end{itemize}
+    \item 设置 \hyperref[fielddesc:DACDSAMPLSPADN]{DAC\_DSAMP\_LS\_PAD\_\regindex{n}}，启动每个 PAD 各自的 FSM。随后，FSM 将控制模拟缓冲器使能信号，通过 \hyperref[fielddesc:DACONLSPADN]{DAC\_ON\_LS\_PAD\_\regindex{n}} 进行的直接软件控制将不再生效。
+    \item 清除 \hyperref[fielddesc:DACDSAMPLSPADN]{DAC\_DSAMP\_LS\_PAD\_\regindex{n}}，恢复为直接控制缓冲器。
+\end{enumerate}
+
+\subsection{禁用 DAC}
+
+\begin{enumerate}
+    \item 停止所有数据源（清除 \hyperref[fielddesc:DACSWTONE]{DAC\_SW\_TONE}、\hyperref[fielddesc:DACGDMATRANS]{DAC\_GDMA\_TRANS}、\hyperref[fielddesc:DACGDMATIMEREN]{DAC\_GDMA\_TIMER\_EN}、\hyperref[fielddesc:DACSINTXTIMEREN]{DAC\_SINTX\_TIMER\_EN}）。
+    \item 对每个 PAD，清除 \hyperref[fielddesc:DACDSAMPLSPADN]{DAC\_DSAMP\_LS\_PAD\_\regindex{n}} 和 \hyperref[fielddesc:DACDBUFLSPADN]{DAC\_DBUF\_LS\_PAD\_\regindex{n}}。
+    \item 清除 \hyperref[fielddesc:DACXPDPADN]{DAC\_XPD\_PAD\_\regindex{n}}，关闭两个 DAC PAD 模拟模块的电源。
+    \item （可选）在系统时钟控制器处禁用 DAC 功能时钟。
+\end{enumerate}
+
+%%%%%%%%%%%%%%%%%%%%%%%%
+%%% Register Summary %%%
+%%%%%%%%%%%%%%%%%%%%%%%%
+
+\newpage
+\hypertarget{dac-reg-summ}{}
+\section{寄存器列表}
+\label{sec:dac-reg-summ}
+
+本小节的所有地址均为相对于 DAC 控制器基地址的地址偏移量（相对地址），具体基地址请见章节 \ref{mod:sysmem} \textit{\nameref{mod:sysmem}} 中的表 \ref{tab:sysmem-base-address}。
+
+请查看章节 \hyperref[glossary-access-types]{\textit{寄存器的访问类型}}，了解“访问”列缩写的含义。
+
+\subfile{\modulefiles/60-DAC-reg-summ__CN}
+
+%%%%%%%%%%%%%%%%%
+%%% Registers %%%
+%%%%%%%%%%%%%%%%%
+
+\newpage
+\section{寄存器}
+
+本小节的所有地址均为相对于 DAC 控制器基地址的地址偏移量（相对地址），具体基地址请见章节 \ref{mod:sysmem} \textit{\nameref{mod:sysmem}} 中的表 \ref{tab:sysmem-base-address}。
+
+关于保留 (reserved) 域的处理，请查看章节 \hyperref[programming-reserved-field]{\textit{如何配置寄存器的保留域}}。
+
+\subfile{\modulefiles/60-DAC-reg__CN}
+
+\end{document}
